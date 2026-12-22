@@ -102,14 +102,25 @@ jobs:
           fi
           echo "OK: no critical-with-fix findings."
 
-      - name: "Gate 2 — dogfood vulnctl on its own Grype report (fail on ACT)"
+      - name: "Gate 2 — dogfood vulnctl on its own Grype report (fail on ACT or KEV)"
         env:
-          # Optional: raises NVD rate limits. vulnctl fails open if unset/down.
+          # Optional: raises NVD rate limits.
           VULNCTL_NVD_API_KEY: ${{ secrets.VULNCTL_NVD_API_KEY }}
         run: |
-          # Run the exact wheel we're about to ship against its own scan. A
-          # KEV-listed dependency resolves to exploitation=active → ACT → exit 2.
+          set -euo pipefail
+          # Run the exact wheel we're about to ship against its own scan. Exit 2
+          # blocks an ACT verdict; exit 3 blocks when missing data could have
+          # produced one — re-run the job once the source is back.
           ./.relenv/bin/vulnctl enrich --grype grype.json --fail-on act
+          # KEV-listed does not imply ACT: without automatable=yes it is ATTEND.
+          # No release ships a dependency that is known to be exploited, so check
+          # for that directly. (Second run answers from cache.)
+          ./.relenv/bin/vulnctl enrich --grype grype.json --only-kev -f json > kev.json
+          if [ "$(jq '.results | length' kev.json)" -gt 0 ]; then
+            echo "::error::KEV-listed dependency — release blocked"
+            jq -r '.results[] | "  - \(.finding.package.purl // "?"): \(.finding.cve_id)"' kev.json
+            exit 1
+          fi
 
       - name: Upload distributions
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
