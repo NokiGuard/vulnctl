@@ -48,13 +48,14 @@ vulnctl enrich [OPTIONS] [VULN_ID...]
 
 | Option | Value | What it does |
 |---|---|---|
-| `--sbom` | `PATH` | CycloneDX 1.4–1.6 JSON SBOM; components resolve to CVEs via OSV. |
+| `--sbom` | `PATH` | CycloneDX 1.4–1.6 JSON SBOM; components, nested ones included, resolve to CVEs via OSV. See [OS packages](#os-packages-in-sboms). |
 | `--grype` | `TEXT` | Grype JSON output file, or `-` to read stdin. |
 | `--offline` | flag | Use only cached data and bundled snapshots; never touch the network. |
 | `--context` | `PATH` | Org context YAML (default: conservative defaults). See [context.md](context.md). |
 | `--tree` | `PATH` | Decision-tree YAML (default: bundled `cisa-deployer-v1`). See [trees.md](trees.md). |
 | `--format`, `-f` | `table\|json\|sarif\|md` | Output format (default: `table`). See [output.md](output.md) and [schema.md](schema.md). |
 | `--fail-on` | `track\|track*\|attend\|act` | Exit 2 if any finding's decision meets/exceeds this. See [exit-codes.md](exit-codes.md). |
+| `--allow-incomplete` | flag | With `--fail-on`, exit 0 instead of 3 when missing data could have changed the result. See [exit-codes.md](exit-codes.md#inconclusive-gates-exit-3). |
 | `--show-path` | flag | Print each finding's decision path (table format). |
 | `--min-decision` | `track\|track*\|attend\|act` | Show only findings at or above this decision. Display filter only — the summary line still counts every finding and `--fail-on` still evaluates all of them. |
 | `--only-kev` | flag | Show only KEV-listed findings (display filter). |
@@ -71,7 +72,7 @@ keychain; with neither, the first interactive run offers to save one — see
 [`vulnctl auth`](#vulnctl-auth).
 
 Exit codes: `0` success, `1` input/config error, `2` `--fail-on` threshold
-met — full semantics in [exit-codes.md](exit-codes.md).
+met, `3` `--fail-on` inconclusive — full semantics in [exit-codes.md](exit-codes.md).
 
 ### Examples
 
@@ -95,6 +96,23 @@ volume and for timing runs: with an NVD key, NVD lookups for the medium file
 take about 3 minutes cold and the large one about 22 (roughly 10x longer
 without a key). Repeat runs answer from the cache in seconds. CVE counts drift
 as new advisories are published against these old versions.
+
+### OS packages in SBOMs
+
+OSV files distro advisories by *source* package and release, so vulnctl reads
+both from the purl qualifiers that Syft writes (`upstream=` and `distro=`):
+
+| Packages | Looked up by |
+|---|---|
+| Debian, Ubuntu (`pkg:deb`) | source package and release; without a `distro` version, every release, which over-reports |
+| Alpine (`pkg:apk/alpine`) | source package and release; `distro=alpine-X.Y` is required |
+| Wolfi, Chainguard (`pkg:apk`) | source package |
+| Rocky Linux, AlmaLinux (`pkg:rpm`) | package and major release |
+| Red Hat (`pkg:rpm/redhat`) | package across all RHEL releases, which over-reports |
+
+Other distros (Amazon Linux, Fedora, CentOS, Oracle Linux, SUSE, …) are
+reported as **not checked**, never as clean. For those, scan with Grype and
+use `--grype`.
 
 ## `vulnctl explain`
 
@@ -121,7 +139,9 @@ vulnctl explain GHSA-35jh-r3h4-6jhm --context context.yaml
 ## `vulnctl cache`
 
 Inspect and manage the local response cache (SQLite at
-`~/.cache/vulnctl/cache.db`, per-source TTLs).
+`~/.cache/vulnctl/cache.db`, per-source TTLs). If the file is damaged or
+can't be written, `enrich` and `explain` warn and run without it; delete the
+file to reset it.
 
 ```
 vulnctl cache COMMAND [ARGS]...

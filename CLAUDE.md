@@ -47,6 +47,7 @@ src/vulnctl/
 ├── adapters/            # one module per intel source; all implement SourceAdapter ABC
 │   ├── base.py          # SourceAdapter ABC + registry
 │   ├── epss.py, kev.py, nvd.py, osv.py, ghsa.py, exploits.py
+├── gate.py              # --fail-on: trips, passes, or inconclusive (pure)
 ├── cache.py             # SQLite cache: get/set with TTL, per-source namespacing
 ├── ssvc/                # engine.py (tree walker), trees/ (bundled YAML trees)
 ├── context.py           # org context loading + validation (context.yaml)

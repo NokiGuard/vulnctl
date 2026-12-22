@@ -122,6 +122,9 @@ vulnctl enrich --sbom app.cdx.json --format sarif > vulnctl.sarif  # always writ
 vulnctl enrich --sbom app.cdx.json --fail-on act                   # exit 2 blocks the PR
 ```
 
+If missing data could have changed the answer, the gate exits 3 instead of
+passing — see [docs/exit-codes.md](docs/exit-codes.md).
+
 A complete GitHub Actions gate lives in
 [`examples/ci/vulnctl-gate.yml`](examples/ci/vulnctl-gate.yml).
 

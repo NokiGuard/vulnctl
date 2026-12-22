@@ -7,13 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Closes several ways a run could report "nothing urgent" when it had not
+actually been able to tell. **If you gate CI with `--fail-on`, read the first
+item: there is a new exit code.**
+
 ### Changed
 
+- **`--fail-on` no longer passes on missing data.** When no finding meets the
+  threshold but data that could not be fetched might have changed that, the
+  gate exits `3` instead of `0` and says why on stderr. Before, an OSV outage
+  or an `--offline` run with a cold cache gave "0 findings" and a green check.
+  Gaps that can't affect the result still pass. `--allow-incomplete` restores
+  exit `0`. See `docs/exit-codes.md`.
+- **An override naming an unknown decision point is now an error.** A typo such
+  as `exploitaton: active` used to be ignored.
+- **Bundled data refreshed** to 2026-12-22 (exploit index: 32,914 CVEs, up from
+  29,305), and now rebuilt monthly by a workflow that proposes the update.
 - **Build backend pinned** to `hatchling==1.32.4`, the version that built
   v0.3.0. The unpinned backend had started writing Core Metadata 2.5, which
   the pinned PyPI upload action rejected on v0.3.0's first upload. Releases
   now build reproducibly, and backend bumps are deliberate (see
   `docs/releasing.md`, *Build backend*).
+
+### Added
+
+- CVSS v4.0 scores, used when NVD publishes no v3 score. Many newer CVEs have
+  only v4 and used to show no CVSS at all.
+- `run.unchecked` in JSON output (additive; `schema_version` stays `"1"`),
+  `uncheckedInputs` in SARIF, and a `NOT checked` count in the table summary.
+
+### Fixed
+
+- **OS packages in SBOMs.** Debian, Ubuntu, Alpine, Rocky, AlmaLinux, Red Hat,
+  Wolfi, and Chainguard advisories now resolve to their CVEs, so KEV, EPSS, and
+  NVD apply; PwnKit in a Debian SBOM used to rank Track\* as an unknown ID.
+  Lookups use the source package and distro release, so Alpine packages are
+  found at all and Debian/Ubuntu ones no longer report other releases'
+  vulnerabilities. Distros OSV does not cover are reported as not checked.
+- A KEV outage falls back to the newest cached or bundled catalog, after
+  retrying, instead of dropping KEV data. The run notes the substitution.
+- OSV results beyond the first 1,000 per package are fetched.
+- One malformed purl no longer fails the lookup of up to 99 other packages.
+- A CVE that NVD has not scored yet is re-checked after a day, not a week.
+- Nested CycloneDX components are read.
+- A damaged or unwritable cache file produces a warning instead of a crash.
+- Scoped npm and mixed-case PyPI names no longer trigger false "version ranges
+  differ" notes.
+- Error messages no longer lose text in square brackets.
+- SARIF help links for GHSA and distro IDs point to pages that exist.
 
 ## [0.3.0] - 2026-10-09
 

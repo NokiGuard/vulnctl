@@ -49,7 +49,7 @@ bracket vocabulary:
 | `kev` | CISA KEV catalog membership | no |
 | `exploits` | a public exploit artifact (Exploit-DB, Metasploit, nuclei) | no |
 | `kev+exploits` | both sources answering "no exploitation signal" | no |
-| `cvss` | the NVD CVSS v3 vector | no |
+| `cvss` | the NVD CVSS v3 or v4 vector | no |
 | `context` | your [`context.yaml`](context.md) (or its documented defaults) | no |
 | `override` | a forced value in `context.yaml`'s `overrides` | no |
 | `default` | the tree's declared fallback — the real input was unavailable | **yes** |
@@ -68,7 +68,7 @@ How each decision point in the bundled tree resolves:
 |---|---|
 | `exploitation` | KEV-listed → `active`. Else any public exploit artifact → `poc`. Else, if both KEV and the exploit index answered, `none`. Partial data never asserts `none` — the default applies instead. |
 | `exposure` | Your context's `exposure`, translated to SSVC terms (`internet` → `open`, `internal` → `controlled`, `isolated` → `small`). |
-| `automatable` | `yes` iff the CVSS v3 vector has `AV:N`, `AC:L`, `PR:N`, `UI:N` — network-reachable, low complexity, no privileges, no user interaction. A heuristic; force it via `overrides` if you know better. |
+| `automatable` | `yes` iff the CVSS vector has `AV:N`, `AC:L`, `PR:N`, `UI:N` (and, for v4.0, `AT:N`) — network-reachable, low complexity, no privileges, no user interaction. A heuristic; force it via `overrides` if you know better. |
 | `human_impact` | Your context's `mission_impact`, verbatim. |
 
 Custom trees can wire these differently — see [trees.md](trees.md).
@@ -80,12 +80,12 @@ each source said about the finding:
 
 | Column | Reading it |
 |---|---|
-| **CVSS** | NVD base score and severity label, e.g. `10.0 CRITICAL`. Technical severity only — it feeds `automatable`, never the verdict directly. |
+| **CVSS** | NVD base score and severity label, e.g. `10.0 CRITICAL`: v3.1 or v3.0 when published, else v4.0, else v2. Technical severity only — it feeds `automatable`, never the verdict directly. |
 | **EPSS** | FIRST's estimated probability of exploitation in the next 30 days, with percentile: `1.000 (p100.0)` means "more likely to be exploited than 100% of scored CVEs". Informational ranking tie-breaker. |
 | **KEV** | `yes` when CISA has cataloged in-the-wild exploitation, plus `ransomware` when it's known ransomware-campaign use. `no` is a real answer, not missing data. The date-added detail lives in the JSON output. |
 | **Exploits** | Public exploit artifact counts from the bundled index: `EDB·3 MSF·5 nuclei·1` = 3 Exploit-DB entries, 5 Metasploit modules, 1 nuclei template. `none` is a real answer as of the index's snapshot date. |
 | **Package** | The affected package, purl-shortened for display (`npm/lodash@4.17.20`). SBOM/scanner runs only. |
-| **Fix** | The version(s) that close the finding, from OSV. On SBOM/scanner runs the list is scoped to the row's own package — `4.17.21` means "upgrade this package to 4.17.21". Long lists cap at 3 with `+N more`; the full list is in JSON and the Markdown appendix. Appears only when a fix is known. |
+| **Fix** | The version(s) that close the finding, from OSV. On SBOM/scanner runs the list is scoped to the row's own package — `4.17.21` means "upgrade this package to 4.17.21" — and, for distro packages, to the row's release. Long lists cap at 3 with `+N more`; the full list is in JSON and the Markdown appendix. Appears only when a fix is known. |
 | **Summary** | The advisory's one-line description of the vulnerability (GHSA). Appears only when an advisory answered. |
 
 ### `n/a (reason)` cells
@@ -115,6 +115,15 @@ omitted. When display filters (`--min-decision`, `--only-kev`, `--limit`)
 hide rows, the rollup reads `32 finding(s) (showing 8)` and still counts
 every finding — filtering never hides that an Act exists, and `--fail-on`
 always evaluates the full set.
+
+If a package lookup or ID resolution failed, the rollup ends with
+`4 input(s) NOT checked`: findings may be missing, so a short list is not
+evidence of a clean one. JSON lists them under `run.unchecked`, and
+`--fail-on` treats them as [inconclusive](exit-codes.md#inconclusive-gates-exit-3).
+
+When the KEV feed can't be reached, the newest local copy (cached or bundled)
+answers instead, and the run notes which one and its date. A CVE added since
+then would show as not listed.
 
 Degradations are grouped for display — `degraded: nvd 340 (offline), …` in
 the caption, a `Data gaps` bullet in the Markdown summary — while the JSON
