@@ -17,7 +17,7 @@ from test_ssvc_tree import (
 )
 from vulnctl.context import Exposure, MissionImpact, OrgContext
 from vulnctl.models import CvssData, Decision, ExploitData, KevData, Unavailable
-from vulnctl.ssvc.engine import EvaluationError, evaluate
+from vulnctl.ssvc.engine import EvaluationError, check_overrides, evaluate
 from vulnctl.ssvc.tree import DecisionTree, load_tree
 
 TOY = load_tree(FIXTURES_DIR / "trees" / "toy.yaml")
@@ -184,3 +184,14 @@ def test_degraded_only_when_default_used() -> None:
     )
     assert verdict.inputs_degraded is False
     assert verdict.path.steps[0].value_source == "kev+exploits"
+
+
+def test_check_overrides_names_the_typo_and_the_valid_points() -> None:
+    with pytest.raises(EvaluationError, match=r"'exploitaton'.*has: exploitation, exposure"):
+        check_overrides(OrgContext(overrides={"exploitaton": "active"}), TOY)
+
+
+def test_check_overrides_rejects_undeclared_values_and_accepts_good_ones() -> None:
+    with pytest.raises(EvaluationError, match="not a declared value"):
+        check_overrides(OrgContext(overrides={"exposure": "internet"}), TOY)
+    check_overrides(OrgContext(overrides={"exposure": "open"}), TOY)
