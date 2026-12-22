@@ -99,20 +99,30 @@ as new advisories are published against these old versions.
 
 ### OS packages in SBOMs
 
-OSV files distro advisories by *source* package and release, so vulnctl reads
-both from the purl qualifiers that Syft writes (`upstream=` and `distro=`):
+Most distros file advisories by *source* package (`openssl`), while SBOMs list
+installed binaries (`libssl1.1`). vulnctl reads the source package and distro
+release from what Syft (`upstream=` and `distro=` in the purl) and Trivy
+(`SrcName` component properties) record:
 
 | Packages | Looked up by |
 |---|---|
 | Debian, Ubuntu (`pkg:deb`) | source package and release; without a `distro` version, every release, which over-reports |
 | Alpine (`pkg:apk/alpine`) | source package and release; `distro=alpine-X.Y` is required |
-| Wolfi, Chainguard (`pkg:apk`) | source package |
-| Rocky Linux, AlmaLinux (`pkg:rpm`) | package and major release |
-| Red Hat (`pkg:rpm/redhat`) | package across all RHEL releases, which over-reports |
+| Wolfi, Chainguard (`pkg:apk`) | source and binary package |
+| Rocky Linux (`pkg:rpm/rocky`) | source and binary package, and major release |
+| AlmaLinux (`pkg:rpm/almalinux`) | binary package and major release |
+| Red Hat (`pkg:rpm/redhat`) | binary package across all RHEL releases, which over-reports |
+| SUSE, openSUSE, openEuler, Mageia (`pkg:rpm`) | source package across all releases, which over-reports |
+| Any other distro | source and binary package |
 
-Other distros (Amazon Linux, Fedora, CentOS, Oracle Linux, SUSE, …) are
-reported as **not checked**, never as clean. For those, scan with Grype and
-use `--grype`.
+OSV answers "no vulnerabilities" both for a clean package and for a name or
+distro it has never heard of. vulnctl reports such a package as **not checked**,
+never as clean, when the distro is not in the table (Amazon Linux, Fedora,
+CentOS, Oracle Linux, …) or when the SBOM does not name the source package and
+the distro files by it. For those, scan with Grype and use `--grype`.
+
+For Debian releases in long-term support (such as 11), OSV lists only
+vulnerabilities that already have a fix, so unfixed ones do not appear.
 
 ## `vulnctl explain`
 

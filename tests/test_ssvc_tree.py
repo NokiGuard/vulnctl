@@ -404,3 +404,10 @@ def test_structural_defects_fail_loudly(raw: dict[str, object], match: str) -> N
 def test_automatable_reads_cvss_v4_vectors(vector: str, expected: tuple[str, str]) -> None:
     cvss = CvssData(vector=vector, base_score=9.3, severity="CRITICAL")
     assert _resolve_automatable(enrichment(cvss=cvss)) == expected
+
+
+def test_stale_kev_is_named_in_the_path() -> None:
+    result = _resolve_exploitation(
+        enrichment(kev=KevData(listed=False, stale=True), exploits=ExploitData())
+    )
+    assert result == ("none", "kev(stale)+exploits")

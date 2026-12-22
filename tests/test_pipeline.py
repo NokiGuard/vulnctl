@@ -14,9 +14,11 @@ from vulnctl.adapters import base
 from vulnctl.adapters.base import SourceAdapter, SourceResult
 from vulnctl.cache import Cache
 from vulnctl.context import OrgContext
+from vulnctl.gate import gate_exit_code
 from vulnctl.ingest import IngestError
 from vulnctl.models import (
     CvssData,
+    Decision,
     EpssData,
     ExploitData,
     Finding,
@@ -618,3 +620,26 @@ def test_name_spelling_is_not_a_version_conflict() -> None:
     )
     advisory = GhsaData(ghsa_id="GHSA-x", severity="high", summary="", versions=ghsa)
     assert _merge_versions("CVE-1", osv, advisory) == (osv, None)
+
+
+async def test_gate_does_not_pass_on_an_outdated_kev_catalog(
+    cache: Cache, fixture_client: MakeClient
+) -> None:
+    # In the live feed this CVE could be listed; the bundled copy can't say.
+    async with fixture_client(lambda request: httpx.Response(503)) as client:
+        results, metadata = await enrich_findings(
+            [_finding("CVE-2099-0001")], cache=cache, client=client
+        )
+    ranked = apply_tree(results, OrgContext(), load_bundled_tree())
+    args = (ranked, metadata, OrgContext(), load_bundled_tree(), Decision.ACT)
+    assert gate_exit_code(*args)[0] == 3
+
+
+async def test_offline_unresolved_ghsa_is_unchecked(
+    cache: Cache, fixture_client: MakeClient
+) -> None:
+    async with fixture_client(lambda request: httpx.Response(503)) as client:
+        _, metadata = await enrich_findings(
+            [_finding("GHSA-mh6f-8j2x-4483")], cache=cache, client=client, offline=True
+        )
+    assert metadata.unchecked == ["GHSA-mh6f-8j2x-4483"]

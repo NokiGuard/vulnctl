@@ -34,11 +34,12 @@ a real answer, distinct from ``Unavailable``. Distro ranges are labelled with
 their release (``pkg:deb/debian/sudo?distro=debian-11``) because the fixed
 version differs per release.
 
-OS packages (deb/apk/rpm) are queried by *source* package and distro release
-(see :func:`_package_query`): OSV files distro advisories that way, and
-answers an unqualified or unknown distro query with an empty result rather
-than an error. Distros OSV does not cover are reported as unavailable, never
-as "no vulnerabilities".
+OS packages (deb/apk/rpm) are queried by the name and distro release each
+distro's advisories are filed under (see :func:`_package_lookup`): usually the
+*source* package, for AlmaLinux and Red Hat the binary one, for Rocky either.
+OSV answers a name or distro it doesn't know with an empty result rather than
+an error. Where that can't be told apart from a clean package, the answer is
+reported as unavailable, never as "no vulnerabilities".
 
 No bundled snapshot: offline mode answers from cache only
 (``supports_offline = False``); misses degrade to ``Unavailable(offline)``.
@@ -49,7 +50,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote, unquote
 
 import httpx
@@ -147,63 +148,109 @@ def _split_purl(package: PackageRef) -> tuple[str, str | None]:
     return base, version
 
 
-def _package_query(
-    package: PackageRef, base: str, version: str
-) -> tuple[str, dict[str, Any]] | Unavailable:
-    """Build (cache key, querybatch query) for one package.
+class _Lookup(NamedTuple):
+    """What to ask OSV about one package."""
 
-    Language packages are queried by bare purl. OS packages need the source
-    package name and the distro release, in the spelling OSV indexes:
+    queries: dict[str, dict[str, Any]]  # cache key → querybatch query; answers are merged
+    unsure: str | None = None  # why an empty answer would not mean "no vulnerabilities"
 
-    - Debian/Ubuntu: purl plus ``distro``; without a release, all releases
-    - Alpine: the ``Alpine:vX.Y`` ecosystem (its purls match nothing)
-    - Rocky/AlmaLinux: per-major ecosystem, else the distro-wide purl
-    - Red Hat, Wolfi, Chainguard: purl (no release to narrow by)
+
+#: purl namespaces some SBOM tools use → the one OSV files the distro under.
+_NAMESPACES = {
+    "alma": "almalinux",
+    "opensuse-leap": "opensuse",
+    "opensuse-tumbleweed": "opensuse",
+    "opensuse.leap": "opensuse",
+    "opensuse.tumbleweed": "opensuse",
+    "rhel": "redhat",
+    "rocky": "rocky-linux",
+    "sled": "suse",
+    "sles": "suse",
+}
+
+
+def _package_lookup(package: PackageRef, base: str, version: str) -> _Lookup | Unavailable:
+    """Build the querybatch queries for one package.
+
+    Language packages are queried by bare purl. OS packages need the name and
+    release their distro's advisories use, in the spelling OSV indexes:
+
+    - Debian/Ubuntu: source package, purl plus ``distro``; without a release,
+      all releases
+    - Alpine: source package, ``Alpine:vX.Y`` ecosystem (its purls match nothing)
+    - Rocky: source *and* binary package, as either may be missing from an
+      advisory; per-major ecosystem, else the distro-wide purl
+    - AlmaLinux: binary package; per-major ecosystem, else the purl
+    - Red Hat: binary package, purl (all releases)
+    - SUSE, openSUSE, openEuler, Mageia: source package, purl (all releases)
+    - Wolfi, Chainguard: source and binary package, purl (unversioned distros)
+    - any other distro: both, purl. OSV may or may not know it, so only a
+      non-empty answer counts.
     """
 
-    def by_purl(purl: str) -> tuple[str, dict[str, Any]]:
+    def by_purl(purl: str, version: str) -> tuple[str, dict[str, Any]]:
         return f"pkg:{purl}@{version}", {"package": {"purl": purl}, "version": version}
 
-    def by_ecosystem(ecosystem: str) -> tuple[str, dict[str, Any]]:
+    def by_ecosystem(ecosystem: str, name: str, version: str) -> tuple[str, dict[str, Any]]:
         target = {"name": name, "ecosystem": ecosystem}
         return f"pkg:{ecosystem}/{name}@{version}", {"package": target, "version": version}
 
     kind, _, rest = base.removeprefix("pkg:").partition("/")
     if kind not in ("deb", "apk", "rpm"):
-        return by_purl(base)
+        return _Lookup(dict([by_purl(base, version)]))
 
-    namespace, _, raw_name = rest.partition("/")
-    namespace, name = namespace.lower(), unquote(raw_name)
+    raw_namespace, _, raw_name = rest.partition("/")
+    namespace = _NAMESPACES.get(raw_namespace.lower(), raw_namespace.lower())
     qualifiers = purl_parts(package.purl)[1]
     distro = qualifiers.get("distro", "").lower()
     release = re.search(r"(\d+)(?:\.(\d+))?", distro)
-    if (source := distro_source(package)) is not None:
-        name, version = source[0], source[1] or version
-    if kind == "rpm" and ":" not in version and (epoch := qualifiers.get("epoch")):
+    if kind != "apk" and ":" not in version and (epoch := qualifiers.get("epoch")):
         version = f"{epoch}:{version}"
-    purl = f"pkg:{kind}/{namespace}/{quote(name, safe='')}"
 
-    if kind == "deb" and namespace in ("debian", "ubuntu"):
-        return by_purl(f"{purl}?distro={quote(distro, safe='')}" if release else purl)
-    if kind == "apk" and namespace == "alpine":
-        if release is None or release[2] is None:
-            return Unavailable(
-                reason=UnavailableReason.NOT_FOUND,
-                detail="Alpine packages need a distro=alpine-X.Y purl qualifier",
-            )
-        return by_ecosystem(f"Alpine:v{release[1]}.{release[2]}")
-    if kind == "apk" and namespace in ("wolfi", "chainguard"):
-        return by_purl(purl)
-    if kind == "rpm" and namespace in ("rocky", "rocky-linux"):
-        if release is not None:
-            return by_ecosystem(f"Rocky Linux:{release[1]}")
-        return by_purl(f"pkg:rpm/rocky-linux/{quote(name, safe='')}")
-    if kind == "rpm" and namespace == "almalinux":
-        return by_ecosystem(f"AlmaLinux:{release[1]}") if release is not None else by_purl(purl)
-    if kind == "rpm" and namespace == "redhat":
-        return by_purl(purl)
-    return Unavailable(
-        reason=UnavailableReason.NOT_FOUND, detail=f"OSV has no data for {kind}/{namespace}"
+    binary = (unquote(raw_name), version)
+    known = distro_source(package)
+    source = binary if known is None else (known[0], known[1] or version)
+    unsure = (
+        "OSV returned nothing, and the SBOM does not name the source package"
+        if known is None
+        else None
+    )
+
+    def purl_of(name: str) -> str:
+        return f"pkg:{kind}/{namespace}/{quote(name, safe='')}"
+
+    def purls(*packages: tuple[str, str], suffix: str = "") -> dict[str, dict[str, Any]]:
+        return dict(by_purl(purl_of(name) + suffix, version) for name, version in packages)
+
+    def ecosystem(label: str, *packages: tuple[str, str]) -> dict[str, dict[str, Any]]:
+        return dict(by_ecosystem(label, name, version) for name, version in packages)
+
+    match (kind, namespace):
+        case ("deb", "debian" | "ubuntu"):
+            suffix = f"?distro={quote(distro, safe='')}" if release is not None else ""
+            return _Lookup(purls(source, suffix=suffix), unsure)
+        case ("apk", "alpine"):
+            if release is None or release[2] is None:
+                return Unavailable(
+                    reason=UnavailableReason.NOT_FOUND,
+                    detail="Alpine packages need a distro=alpine-X.Y purl qualifier",
+                )
+            return _Lookup(ecosystem(f"Alpine:v{release[1]}.{release[2]}", source), unsure)
+        case ("apk", "wolfi" | "chainguard"):
+            return _Lookup(purls(source, binary), unsure)
+        case ("rpm", "rocky-linux"):
+            if release is None:
+                return _Lookup(purls(source, binary), unsure)
+            return _Lookup(ecosystem(f"Rocky Linux:{release[1]}", source, binary), unsure)
+        case ("rpm", "almalinux") if release is not None:
+            return _Lookup(ecosystem(f"AlmaLinux:{release[1]}", binary))
+        case ("rpm", "almalinux" | "redhat"):
+            return _Lookup(purls(binary))
+        case ("rpm", "suse" | "opensuse" | "openeuler" | "mageia"):
+            return _Lookup(purls(source), unsure)
+    return _Lookup(
+        purls(source, binary),
+        f"OSV returned nothing, and may not cover {kind}/{raw_namespace} at all",
     )
 
 
@@ -351,40 +398,60 @@ class OsvAdapter(SourceAdapter):
 
     async def query_packages(self, packages: list[PackageRef]) -> list[PackageVulns]:
         """Resolve each package to its vulnerabilities (the ``--sbom`` path)."""
-        found: list[list[str]] = [[] for _ in packages]
-        failures: list[Unavailable | None] = [None] * len(packages)
+        lookups: list[_Lookup | Unavailable] = []
         unqueryable: set[int] = set()
-        pending: list[tuple[int, str, dict[str, Any]]] = []  # (index, cache key, query)
+        answers: dict[str, tuple[list[str], Unavailable | None]] = {}  # by cache key
+        pending: dict[str, dict[str, Any]] = {}
         for index, package in enumerate(packages):
             base, version = _split_purl(package)
             if version is None:
                 unqueryable.add(index)
-                failures[index] = Unavailable(
-                    reason=UnavailableReason.NOT_FOUND,
-                    detail="package has no version; cannot query OSV",
+                lookups.append(
+                    Unavailable(
+                        reason=UnavailableReason.NOT_FOUND,
+                        detail="package has no version; cannot query OSV",
+                    )
                 )
                 continue
-            query = _package_query(package, base, version)
-            if isinstance(query, Unavailable):
-                failures[index] = query
+            lookup = _package_lookup(package, base, version)
+            lookups.append(lookup)
+            if isinstance(lookup, Unavailable):
                 continue
-            cached = self._cached_ids(query[0])
-            if cached is not None:
-                found[index] = cached
-            elif self._offline:
-                failures[index] = Unavailable(
-                    reason=UnavailableReason.OFFLINE, detail="package not in cache"
-                )
-            else:
-                pending.append((index, *query))
+            for key, query in lookup.queries.items():
+                if key in answers or key in pending:
+                    continue  # binaries of one source package share a query
+                cached = self._cached_ids(key)
+                if cached is not None:
+                    answers[key] = cached, None
+                elif self._offline:
+                    offline = UnavailableReason.OFFLINE
+                    answers[key] = [], Unavailable(reason=offline, detail="package not in cache")
+                else:
+                    pending[key] = query
 
-        for start in range(0, len(pending), _QUERY_BATCH_SIZE):
-            chunk = pending[start : start + _QUERY_BATCH_SIZE]
-            answers = await self._query_all_pages([query for _, _, query in chunk])
-            for (index, cache_key, _), (ids, failure) in zip(chunk, answers, strict=True):
-                found[index], failures[index] = ids, failure
+        keys = list(pending)
+        for start in range(0, len(keys), _QUERY_BATCH_SIZE):
+            chunk = keys[start : start + _QUERY_BATCH_SIZE]
+            fetched = await self._query_all_pages([pending[key] for key in chunk])
+            for key, (ids, failure) in zip(chunk, fetched, strict=True):
+                answers[key] = ids, failure
                 if failure is None:
-                    self._cache.set(self.name, cache_key, json.dumps(ids))
+                    self._cache.set(self.name, key, json.dumps(ids))
+
+        found: list[list[str]] = []
+        failures: list[Unavailable | None] = []
+        for lookup in lookups:
+            if isinstance(lookup, Unavailable):
+                found.append([])
+                failures.append(lookup)
+                continue
+            parts = [answers[key] for key in lookup.queries]
+            ids = list(dict.fromkeys(vuln_id for part, _ in parts for vuln_id in part))
+            failure = next((failure for _, failure in parts if failure is not None), None)
+            if failure is None and not ids and lookup.unsure is not None:
+                failure = Unavailable(reason=UnavailableReason.NOT_FOUND, detail=lookup.unsure)
+            found.append(ids)
+            failures.append(failure)
 
         details = await self.resolve_ids(
             list(dict.fromkeys(vuln_id for ids in found for vuln_id in ids))

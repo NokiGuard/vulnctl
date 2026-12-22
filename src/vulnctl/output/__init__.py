@@ -106,24 +106,35 @@ def _own_fixes(package: PackageRef, entries: list[str]) -> list[str] | None:
     """Bare fix versions for ``package`` itself; None if no entry names it."""
     short = short_purl(package)
     head, sep, tail = short.rpartition("@")
-    base = unquote(head if sep and tail and "/" not in tail and head else short)
-    names = {base}
+    base = _comparable_name(head if sep and tail and "/" not in tail and head else short)
+    names = [base]
     if (source := distro_source(package)) is not None:
-        names.add(f"{base.rpartition('/')[0]}/{source[0]}")
+        names.append(f"{base.rpartition('/')[0]}/{source[0]}")
 
-    release = _release(purl_parts(package.purl)[1].get("distro", ""))
-    own: list[str] | None = None
+    parsed: list[tuple[str, _Release | None, str]] = []
     for entry in entries:
         label, sep, version = entry.partition(" ")
-        name, qualifiers = purl_parts(label)
-        if not sep or unquote(name) not in names:
+        if sep:
+            name, qualifiers = purl_parts(label)
+            fixed_in = _release(qualifiers.get("distro", ""))
+            parsed.append((_comparable_name(name), fixed_in, version))
+
+    host = _release(purl_parts(package.purl)[1].get("distro", ""))
+    for name in names:  # the package's own entries, else its source package's
+        own = [(fixed_in, version) for label, fixed_in, version in parsed if label == name]
+        if not own:
             continue
-        own = own if own is not None else []
-        fixed_in = _release(qualifiers.get("distro", ""))
-        if release and fixed_in and not _covers(fixed_in, release):
-            continue
-        own.append(version)
-    return own
+        # Without an entry for the host's distro family (SUSE names products,
+        # not releases) there is nothing to narrow by: show them all.
+        if host is None or all(fixed_in is None or fixed_in[0] != host[0] for fixed_in, _ in own):
+            return [version for _, version in own]
+        return [version for fixed_in, version in own if fixed_in is None or _covers(fixed_in, host)]
+    return None
+
+
+def _comparable_name(name: str) -> str:
+    """``rpm/rocky-linux/openssl`` → ``rpm/rocky/openssl``: OSV's spelling → SBOM tools'."""
+    return unquote(name).replace("rpm/rocky-linux/", "rpm/rocky/", 1)
 
 
 #: OSV ecosystem spellings → the ``distro`` qualifier spelling SBOM tools use.

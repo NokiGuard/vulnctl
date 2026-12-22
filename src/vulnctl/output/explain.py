@@ -114,7 +114,7 @@ def _kev_answer(kev: KevData | Unavailable) -> str:
     if isinstance(kev, Unavailable):
         return _na(kev)
     if not kev.listed:
-        return "not listed"
+        return "not listed [yellow](as of an older copy)[/yellow]" if kev.stale else "not listed"
     added = f", added {kev.date_added.isoformat()}" if kev.date_added else ""
     ransomware = " · [bold red]known ransomware use[/bold red]" if kev.ransomware else ""
     return f"[red]listed[/red]{added}{ransomware}"

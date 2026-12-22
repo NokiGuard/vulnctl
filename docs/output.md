@@ -49,6 +49,7 @@ bracket vocabulary:
 | `kev` | CISA KEV catalog membership | no |
 | `exploits` | a public exploit artifact (Exploit-DB, Metasploit, nuclei) | no |
 | `kev+exploits` | both sources answering "no exploitation signal" | no |
+| `kev(stale)+exploits` | the same, but KEV answered from an older copy because the feed was unreachable | no |
 | `cvss` | the NVD CVSS v3 or v4 vector | no |
 | `context` | your [`context.yaml`](context.md) (or its documented defaults) | no |
 | `override` | a forced value in `context.yaml`'s `overrides` | no |
@@ -122,8 +123,11 @@ evidence of a clean one. JSON lists them under `run.unchecked`, and
 `--fail-on` treats them as [inconclusive](exit-codes.md#inconclusive-gates-exit-3).
 
 When the KEV feed can't be reached, the newest local copy (cached or bundled)
-answers instead, and the run notes which one and its date. A CVE added since
-then would show as not listed.
+answers instead. The run notes which copy and its date, the rollup says
+`KEV data stale`, and unlisted CVEs show `no (stale)`: one added since then
+would not be in that copy. JSON marks these answers with `kev.stale`, and
+`--fail-on` does not accept them as proof (see
+[inconclusive gates](exit-codes.md#inconclusive-gates-exit-3)).
 
 Degradations are grouped for display — `degraded: nvd 340 (offline), …` in
 the caption, a `Data gaps` bullet in the Markdown summary — while the JSON

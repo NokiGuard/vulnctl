@@ -89,7 +89,7 @@ def test_kev_outage_is_inconclusive_even_with_a_known_exploit() -> None:
     assert ranked[0].verdict.decision is Decision.ATTEND
     code, reason = gate_exit_code(ranked, _metadata(), OrgContext(), TREE, Decision.ACT)
     assert code == 3
-    assert reason == "1 finding(s) could reach act with missing data"
+    assert reason == "1 finding(s) could reach act: data is missing or stale"
 
 
 def test_allow_incomplete_passes_but_still_says_why() -> None:
@@ -112,6 +112,8 @@ def test_a_tripped_gate_beats_an_inconclusive_one() -> None:
         (_enrichment(cvss=DOWN), False),  # unexploited: CVSS can't lift it to Act
         (_enrichment(kev=NOT_FOUND, exploits=NOT_FOUND), False),  # sources answered
         (_enrichment(kev=DOWN), True),
+        (_enrichment(kev=KevData(listed=False, stale=True)), True),  # maybe added since
+        (_enrichment(kev=KevData(listed=False, stale=True), cvss=LOCAL), False),
         (_enrichment(kev=DOWN, cvss=LOCAL), False),  # active but not automatable: Attend
         (_enrichment(kev=DOWN, cvss=DOWN), True),
         (_enrichment(exploits=DOWN), False),  # poc tops out at Attend here

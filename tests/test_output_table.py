@@ -429,3 +429,40 @@ def test_encoded_npm_scope_matches_its_own_fix() -> None:
 
 def test_summary_calls_out_unchecked_inputs() -> None:
     assert "0 finding(s) · 4 input(s) NOT checked" in build_summary([], unchecked=4).plain
+
+
+def test_rocky_fixes_are_scoped_despite_osv_spelling() -> None:
+    fixed = [
+        "pkg:rpm/rocky-linux/openssl?distro=rocky-linux-8 1:1.1.1k-7.el8_6",
+        "pkg:rpm/rocky-linux/openssl?distro=rocky-linux-9 1:3.0.1-41.el9_0",
+    ]
+    for name in ("openssl", "openssl-libs"):
+        upstream = "openssl-3.0.1-1.el9.src.rpm"
+        purl = f"pkg:rpm/rocky/{name}@3.0.1-1.el9?distro=rocky-9.0&upstream={upstream}"
+        row = _result(
+            "CVE-2022-2068",
+            decision=Decision.TRACK,
+            package=PackageRef(purl=purl, version="3.0.1-1.el9"),
+            versions=VersionData(fixed=fixed),
+        )
+        assert display_fixes(row) == ["1:3.0.1-41.el9_0"]
+
+
+def test_fixes_filed_by_product_are_all_shown() -> None:
+    product = "suse-linux-enterprise-module-for-basesystem-15-sp4"
+    row = _result(
+        "CVE-2022-43995",
+        decision=Decision.TRACK,
+        package=PackageRef(purl="pkg:rpm/suse/sudo@1.9?distro=sles-15.5", version="1.9"),
+        versions=VersionData(fixed=[f"pkg:rpm/suse/sudo?distro={product} 1.9.9-4.6.1"]),
+    )
+    assert display_fixes(row) == ["1.9.9-4.6.1"]
+
+
+def test_stale_kev_shows_in_the_row_and_the_summary() -> None:
+    row = _result("CVE-2024-0001", decision=Decision.TRACK, kev=KevData(listed=False, stale=True))
+    assert "KEV data stale" in build_summary([row]).plain
+    console = Console(width=200)
+    with console.capture() as capture:
+        console.print(build_table([row], _METADATA))
+    assert "no (stale)" in capture.get()

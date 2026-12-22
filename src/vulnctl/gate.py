@@ -10,7 +10,8 @@ degradation: each failed input is replaced by every answer it could have
 given, and the tree is re-walked. A missing input that cannot reach the
 threshold — an advisory summary, or CVSS on a finding nothing exploits — never
 blocks a build. ``not_found`` is a real answer from a source that responded,
-so it does not count as a failure.
+so it does not count as a failure. "Not in KEV" from an outdated copy of the
+catalog does: the CVE may have been added since.
 
 Everything here is pure: no I/O, and the engine does all tree walking.
 """
@@ -65,12 +66,16 @@ def _failed(value: object) -> bool:
     return isinstance(value, Unavailable) and value.reason in _FAILED
 
 
+def _kev_unknown(kev: KevData | Unavailable) -> bool:
+    return _failed(kev) or (isinstance(kev, KevData) and kev.stale and not kev.listed)
+
+
 def could_reach(
     enrichment: Enrichment, context: OrgContext, tree: DecisionTree, threshold: Decision
 ) -> bool:
     """Could the inputs that failed to load have put this finding at ``threshold``?"""
     candidates = product(
-        _ANY_KEV if _failed(enrichment.kev) else (enrichment.kev,),
+        _ANY_KEV if _kev_unknown(enrichment.kev) else (enrichment.kev,),
         _ANY_EXPLOITS if _failed(enrichment.exploits) else (enrichment.exploits,),
         _ANY_CVSS if _failed(enrichment.cvss) else (enrichment.cvss,),
     )
@@ -109,7 +114,9 @@ def gate_exit_code(
         reasons.append(f"{len(metadata.unchecked)} input(s) could not be checked")
     uncertain = sum(could_reach(r.enrichment, context, tree, threshold) for r in results)
     if uncertain:
-        reasons.append(f"{uncertain} finding(s) could reach {threshold.value} with missing data")
+        reasons.append(
+            f"{uncertain} finding(s) could reach {threshold.value}: data is missing or stale"
+        )
     if not reasons:
         return EXIT_OK, None
     return EXIT_OK if allow_incomplete else EXIT_INCONCLUSIVE, "; ".join(reasons)

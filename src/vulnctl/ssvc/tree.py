@@ -83,7 +83,8 @@ def _resolve_exploitation(enrichment: Enrichment) -> Resolution | None:
     - Any public exploit artifact (EDB, Metasploit, nuclei) → ``poc``
       (source ``exploits``).
     - Both sources answered and both negative → ``none`` (source
-      ``kev+exploits``).
+      ``kev+exploits``, or ``kev(stale)+exploits`` when an outdated copy of the
+      KEV catalog answered).
     - Otherwise (either source Unavailable with no positive signal) → None:
       ``none`` cannot be asserted from partial data, so the tree default
       applies and the verdict is flagged degraded (e.g. a GHSA ID with no
@@ -97,7 +98,7 @@ def _resolve_exploitation(enrichment: Enrichment) -> Resolution | None:
         if exploits.edb_ids or exploits.msf_modules or exploits.nuclei_templates:
             return ("poc", "exploits")
         if isinstance(kev, KevData):
-            return ("none", "kev+exploits")
+            return ("none", "kev(stale)+exploits" if kev.stale else "kev+exploits")
     return None
 
 

@@ -458,3 +458,32 @@ def test_corrupt_cache_warns_and_the_run_continues(tmp_path: Path) -> None:
     stats = runner.invoke(app, ["cache", "stats"])  # this one *is* about the file
     assert stats.exit_code == 1
     assert "delete the file to reset it" in " ".join(stats.output.split())
+
+
+@pytest.mark.parametrize("display", [["--only-kev"], ["--limit", "1"], ["--min-decision", "act"]])
+def test_gate_sees_findings_the_display_filters_hide(
+    monkeypatch: pytest.MonkeyPatch, display: list[str]
+) -> None:
+    seen: list[int] = []
+
+    def gate(results: list[object], *args: object, **kwargs: object) -> tuple[int, None]:
+        seen.append(len(results))
+        return 0, None
+
+    monkeypatch.setattr("vulnctl.commands.gate_exit_code", gate)
+    result = runner.invoke(
+        app, ["enrich", "--offline", *display, "CVE-2021-44228", "CVE-2010-0017"]
+    )
+    assert "(showing 1)" in result.output
+    assert seen == [2]
+
+
+def test_component_without_a_purl_makes_the_gate_inconclusive(tmp_path: Path) -> None:
+    sbom = tmp_path / "in.cdx.json"
+    component = {"type": "library", "name": "log4j-core", "version": "2.14.0"}
+    sbom.write_text(
+        json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [component]})
+    )
+    result = runner.invoke(app, ["enrich", "--offline", "--sbom", str(sbom), "--fail-on", "act"])
+    assert result.exit_code == 3
+    assert "1 input(s) NOT checked" in result.stdout

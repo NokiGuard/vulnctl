@@ -111,6 +111,8 @@ def _properties(result: RankedResult) -> dict[str, Any]:
         props["epssScore"] = enrichment.epss.score
     if isinstance(enrichment.kev, KevData):
         props["kevListed"] = enrichment.kev.listed
+        if enrichment.kev.stale:
+            props["kevStale"] = True
     if isinstance(enrichment.exploits, ExploitData):
         props["exploitPresent"] = bool(
             enrichment.exploits.edb_ids

@@ -11,9 +11,14 @@ Fallback: when the feed is unreachable (after retries) or the run is offline,
 the newest local copy answers — the cached catalog at any age, or the bundled
 ``vulnctl/data/kev_snapshot.json.gz`` (a verbatim gzipped capture of the feed,
 dated by its ``dateReleased`` field). An older catalog can miss recent
-additions but still flags everything it lists, so it beats no KEV data at all;
-online, the substitution is recorded in ``notes``. Only when no copy is usable
-does the field degrade to ``Unavailable``.
+additions but still flags everything it lists, so it beats no KEV data at all.
+Online, the substitution is recorded in ``notes`` and every answer is marked
+``stale``, so ``--fail-on`` does not take "not listed" from an old copy as
+proof. ``--offline`` is a request for local data, so its answers are not marked.
+Only when no copy is usable does the field degrade to ``Unavailable``.
+
+A feed without a single usable entry is treated as a broken feed, not as an
+empty catalog: it would turn every CVE into "not listed".
 """
 
 from __future__ import annotations
@@ -78,6 +83,8 @@ def _reduce_feed(feed: Any) -> _KevCatalog | None:
             released = released.replace(tzinfo=UTC)
     except ValueError:
         released = None
+    if not entries:
+        return None
     return _KevCatalog(date_released=released, entries=entries)
 
 
@@ -116,7 +123,7 @@ class KevAdapter(SourceAdapter):
             self.progress(len(cve_ids))
             return results
 
-        catalog, meta = await self._get_catalog()
+        catalog, meta, stale = await self._get_catalog()
         if catalog is None:
             reason = UnavailableReason.OFFLINE if self._offline else UnavailableReason.SOURCE_DOWN
             failure = SourceResult(
@@ -129,21 +136,25 @@ class KevAdapter(SourceAdapter):
         for cve_id in lookups:
             entry = catalog.entries.get(cve_id)
             if entry is None:
-                data = KevData(listed=False)
+                data = KevData(listed=False, stale=stale)
             else:
                 data = KevData(
-                    listed=True, date_added=entry.date_added, ransomware=entry.ransomware
+                    listed=True,
+                    date_added=entry.date_added,
+                    ransomware=entry.ransomware,
+                    stale=stale,
                 )
             results[cve_id] = SourceResult(data=data, meta=meta)
         self.progress(len(cve_ids))  # one catalog answers every ID at once
         return results
 
-    async def _get_catalog(self) -> tuple[_KevCatalog | None, SourceMeta]:
+    async def _get_catalog(self) -> tuple[_KevCatalog | None, SourceMeta, bool]:
+        """``(catalog, provenance, stale)``; stale = stands in for a failed fetch."""
         if self._offline:
-            return self._local_catalog()
+            return *self._local_catalog(), False
         cached = self._cached_catalog(self.ttl)
         if cached is not None:
-            return cached
+            return *cached, False
 
         try:
             response = await self._send_with_retry(
@@ -155,7 +166,7 @@ class KevAdapter(SourceAdapter):
             catalog = None
         if catalog is not None:
             self._cache.set(self.name, _CATALOG_KEY, catalog.model_dump_json())
-            return catalog, self._meta(datetime.now(UTC), cache_hit=False)
+            return catalog, self._meta(datetime.now(UTC), cache_hit=False), False
 
         catalog, meta = self._local_catalog()
         if catalog is not None:
@@ -163,7 +174,7 @@ class KevAdapter(SourceAdapter):
             self.notes.append(
                 f"kev: feed unreachable; used the {origin} catalog from {meta.fetched_at.date()}"
             )
-        return catalog, meta
+        return catalog, meta, True
 
     def _cached_catalog(self, ttl: timedelta) -> tuple[_KevCatalog, SourceMeta] | None:
         cached = self._cache.get_entry(self.name, _CATALOG_KEY, ttl)
@@ -173,6 +184,8 @@ class KevAdapter(SourceAdapter):
             catalog = _KevCatalog.model_validate_json(cached.payload)
         except ValidationError:
             return None  # cache written by an incompatible version
+        if not catalog.entries:
+            return None  # an older version cached a broken feed
         return catalog, self._meta(cached.fetched_at, cache_hit=True)
 
     def _local_catalog(self) -> tuple[_KevCatalog | None, SourceMeta]:

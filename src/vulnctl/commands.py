@@ -84,7 +84,11 @@ def enrich(
     ] = OutputFormat.TABLE,
     fail_on: Annotated[
         Decision | None,
-        typer.Option("--fail-on", help="Exit 2 if any finding's decision meets/exceeds this."),
+        typer.Option(
+            "--fail-on",
+            help="Exit 2 if any finding's decision meets/exceeds this, 3 if missing data "
+            "leaves that undecided.",
+        ),
     ] = None,
     allow_incomplete: Annotated[
         bool,

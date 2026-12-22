@@ -19,7 +19,7 @@ from vulnctl.adapters.osv import (
     OsvAdapter,
     _canonical_id,
     _merge_versions,
-    _package_query,
+    _package_lookup,
     _parse_versions,
     _split_purl,
 )
@@ -592,66 +592,106 @@ async def test_advisory_bundling_several_cves_carries_them_all(
     assert fetched["CVE-2024-9143"].meta.cache_hit is True  # cached under every CVE
 
 
+_ROCKY = "pkg:rpm/rocky/openssl-libs?epoch=1&distro=rocky-9.4&upstream=openssl-3.0.7-1.el9.src.rpm"
+
+
+def _by_purl(purl: str, version: str) -> dict[str, object]:
+    return {"package": {"purl": purl}, "version": version}
+
+
+def _by_name(name: str, ecosystem: str, version: str) -> dict[str, object]:
+    return {"package": {"name": name, "ecosystem": ecosystem}, "version": version}
+
+
 @pytest.mark.parametrize(
-    ("purl", "version", "package", "queried_version"),
+    ("purl", "version", "queries"),
     [
         # Binary package → source package, scoped to the release.
         (
             "pkg:deb/debian/libssl1.1?arch=amd64&upstream=openssl&distro=debian-11",
             "1.1.1n-0",
-            {"purl": "pkg:deb/debian/openssl?distro=debian-11"},
-            "1.1.1n-0",
+            [_by_purl("pkg:deb/debian/openssl?distro=debian-11", "1.1.1n-0")],
         ),
         # The source package can carry its own version.
         (
             "pkg:deb/ubuntu/libgcc-s1?upstream=gcc-12%4012.3.0-1&distro=ubuntu-22.04",
             "12.3.0-1ubuntu1",
-            {"purl": "pkg:deb/ubuntu/gcc-12?distro=ubuntu-22.04"},
-            "12.3.0-1",
+            [_by_purl("pkg:deb/ubuntu/gcc-12?distro=ubuntu-22.04", "12.3.0-1")],
         ),
         # OSV answers "none" for a release it can't parse: ask about all of them.
         (
             "pkg:deb/debian/sudo?distro=debian-sid",
             "1.9",
-            {"purl": "pkg:deb/debian/sudo"},
-            "1.9",
+            [_by_purl("pkg:deb/debian/sudo", "1.9")],
         ),
         (
             "pkg:apk/alpine/libssl3?upstream=openssl&distro=alpine-3.17.0",
             "3.0.7-r0",
-            {"name": "openssl", "ecosystem": "Alpine:v3.17"},
+            [_by_name("openssl", "Alpine:v3.17", "3.0.7-r0")],
+        ),
+        (
+            "pkg:apk/wolfi/libssl3?upstream=openssl",
             "3.0.7-r0",
+            [
+                _by_purl("pkg:apk/wolfi/openssl", "3.0.7-r0"),
+                _by_purl("pkg:apk/wolfi/libssl3", "3.0.7-r0"),
+            ],
         ),
-        ("pkg:apk/wolfi/openssl", "3.0.7-r0", {"purl": "pkg:apk/wolfi/openssl"}, "3.0.7-r0"),
+        # Rocky advisories may list only one of the two names, so ask for both.
         (
-            "pkg:rpm/rocky/openssl?epoch=1&distro=rocky-8.5",
-            "1.1.1k-5.el8_5",
-            {"name": "openssl", "ecosystem": "Rocky Linux:8"},
-            "1:1.1.1k-5.el8_5",
+            _ROCKY,
+            "3.0.7-1.el9",
+            [
+                _by_name("openssl", "Rocky Linux:9", "1:3.0.7-1.el9"),
+                _by_name("openssl-libs", "Rocky Linux:9", "1:3.0.7-1.el9"),
+            ],
         ),
-        ("pkg:rpm/rocky/openssl", "1:1", {"purl": "pkg:rpm/rocky-linux/openssl"}, "1:1"),
+        # An epoch already in the version is not added again.
+        ("pkg:rpm/rocky/sudo?epoch=1", "1:2", [_by_purl("pkg:rpm/rocky-linux/sudo", "1:2")]),
+        # AlmaLinux and Red Hat list binaries; the source name can match nothing.
         (
-            "pkg:rpm/almalinux/openssl?distro=almalinux-9.1",
-            "1:3",
-            {"name": "openssl", "ecosystem": "AlmaLinux:9"},
-            "1:3",
+            "pkg:rpm/almalinux/python3-libs?distro=almalinux-9.1&upstream=python3.9-3.9.10-1.el9.src.rpm",
+            "3.9.10-1.el9",
+            [_by_name("python3-libs", "AlmaLinux:9", "3.9.10-1.el9")],
         ),
-        ("pkg:rpm/almalinux/openssl", "1:3", {"purl": "pkg:rpm/almalinux/openssl"}, "1:3"),
+        ("pkg:rpm/alma/openssl", "1:3", [_by_purl("pkg:rpm/almalinux/openssl", "1:3")]),
         (
-            "pkg:rpm/redhat/openssl?distro=rhel-8.5",
-            "1:1",
-            {"purl": "pkg:rpm/redhat/openssl"},
-            "1:1",
+            "pkg:rpm/redhat/openssl-libs?distro=rhel-8.5&upstream=openssl-1.1.1-1.el8.src.rpm",
+            "1:1.1.1-1.el8",
+            [_by_purl("pkg:rpm/redhat/openssl-libs", "1:1.1.1-1.el8")],
+        ),
+        # SUSE lists sources only, and SBOM tools spell its namespace several ways.
+        (
+            "pkg:rpm/sles/libopenssl3?distro=sles-15.5&upstream=openssl-3-3.0.8-1.src.rpm",
+            "3.0.8-1",
+            [_by_purl("pkg:rpm/suse/openssl-3", "3.0.8-1")],
+        ),
+        (
+            "pkg:rpm/opensuse.leap/sudo",
+            "1.9",
+            [_by_purl("pkg:rpm/opensuse/sudo", "1.9")],
         ),
     ],
 )
 def test_os_packages_are_queried_the_way_osv_indexes_them(
-    purl: str, version: str, package: dict[str, str], queried_version: str
+    purl: str, version: str, queries: list[dict[str, object]]
 ) -> None:
     ref = PackageRef(purl=purl, version=version)
-    query = _package_query(ref, *_split(ref))
-    assert not isinstance(query, Unavailable)
-    assert query[1] == {"package": package, "version": queried_version}
+    lookup = _package_lookup(ref, *_split(ref))
+    assert not isinstance(lookup, Unavailable)
+    assert list(lookup.queries.values()) == queries
+
+
+def test_source_stated_outside_the_purl_is_used() -> None:
+    ref = PackageRef(
+        purl="pkg:deb/debian/libssl1.1?distro=debian-11", version="1", source="openssl@1.1.1n-0"
+    )
+    lookup = _package_lookup(ref, *_split(ref))
+    assert not isinstance(lookup, Unavailable)
+    assert lookup.unsure is None
+    assert list(lookup.queries.values()) == [
+        _by_purl("pkg:deb/debian/openssl?distro=debian-11", "1.1.1n-0")
+    ]
 
 
 def _split(ref: PackageRef) -> tuple[str, str]:
@@ -660,22 +700,92 @@ def _split(ref: PackageRef) -> tuple[str, str]:
     return base, version
 
 
-async def test_uncovered_distro_is_unavailable_never_clean(
+async def test_alpine_without_a_release_is_unavailable(
     cache: Cache, fixture_client: MakeClient
 ) -> None:
-    # OSV answers these with an empty list, indistinguishable from "no vulns".
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("nothing here is worth asking OSV")
 
-    packages = [
-        PackageRef(purl="pkg:rpm/amzn/openssl?distro=amzn-2", version="1"),
-        PackageRef(purl="pkg:apk/alpine/openssl", version="3.0.7-r0"),  # release unknown
-    ]
+    package = PackageRef(purl="pkg:apk/alpine/openssl", version="3.0.7-r0")
     async with fixture_client(handler) as client:
-        results = await OsvAdapter(client, cache).query_packages(packages)
-    for result in results:
-        assert isinstance(result.unavailable, Unavailable)
-        assert result.unqueryable is False
+        (result,) = await OsvAdapter(client, cache).query_packages([package])
+    assert result.unavailable is not None
+    assert result.unqueryable is False
+
+
+@pytest.mark.parametrize(
+    ("purl", "conclusive"),
+    [
+        ("pkg:deb/debian/libssl1.1?distro=debian-11&upstream=openssl", True),
+        ("pkg:deb/debian/libssl1.1?distro=debian-11", False),  # may be a binary's name
+        ("pkg:deb/kali/sudo?upstream=sudo", False),  # OSV may not know the distro
+        ("pkg:rpm/amzn/openssl?distro=amzn-2", False),
+        ("pkg:rpm/sles/libcurl4?distro=sles-15.5", False),
+        ("pkg:rpm/redhat/openssl-libs", True),
+        ("pkg:npm/lodash", True),
+    ],
+)
+async def test_an_empty_answer_counts_only_if_osv_would_know(
+    cache: Cache, fixture_client: MakeClient, purl: str, conclusive: bool
+) -> None:
+    def empty(request: httpx.Request) -> httpx.Response:
+        queries = json.loads(request.content)["queries"]
+        return httpx.Response(200, json={"results": [{}] * len(queries)})
+
+    package = PackageRef(purl=purl, version="1")
+    async with fixture_client(empty) as client:
+        for _ in range(2):  # the second answer comes from the cache
+            (result,) = await OsvAdapter(client, cache).query_packages([package])
+            assert (result.unavailable is None) is conclusive
+
+
+async def test_unlisted_distro_is_still_looked_up(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    async with fixture_client(_distro_handler(load_fixture, ["DEBIAN-CVE-2021-4034"])) as client:
+        (result,) = await OsvAdapter(client, cache).query_packages(
+            [PackageRef(purl="pkg:deb/echo/policykit-1", version="1")]
+        )
+    assert result.unavailable is None
+    assert [v.canonical_id for v in result.vulns] == ["CVE-2021-4034"]
+
+
+async def test_source_and_binary_answers_are_merged_and_shared(
+    cache: Cache, fixture_client: MakeClient
+) -> None:
+    listed = {"openssl": ["RLSA-1", "RLSA-2"], "openssl-libs": ["RLSA-2", "RLSA-3"]}
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/v1/querybatch":
+            return httpx.Response(404)
+        names = [q["package"]["name"] for q in json.loads(request.content)["queries"]]
+        asked.extend(names)
+        found = [{"vulns": [{"id": i} for i in listed.get(name, [])]} for name in names]
+        return httpx.Response(200, json={"results": found})
+
+    sibling = _ROCKY.replace("openssl-libs", "openssl-perl")
+    packages = [PackageRef(purl=purl, version="3.0.7-1.el9") for purl in (_ROCKY, sibling)]
+    async with fixture_client(handler) as client:
+        libs, perl = await OsvAdapter(client, cache).query_packages(packages)
+    assert [v.native_id for v in libs.vulns] == ["RLSA-1", "RLSA-2", "RLSA-3"]
+    assert [v.native_id for v in perl.vulns] == ["RLSA-1", "RLSA-2"]
+    assert asked == ["openssl", "openssl-libs", "openssl-perl"]  # the source only once
+
+
+async def test_releases_do_not_share_cached_answers(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    def ref(release: int) -> PackageRef:
+        purl = f"pkg:deb/debian/policykit-1?upstream=policykit-1&distro=debian-{release}"
+        return PackageRef(purl=purl, version="0.105-31")
+
+    async with fixture_client(_distro_handler(load_fixture, ["DEBIAN-CVE-2021-4034"])) as client:
+        await OsvAdapter(client, cache).query_packages([ref(12)])
+        offline = OsvAdapter(client, cache, offline=True)
+        same, other = await offline.query_packages([ref(12), ref(11)])
+    assert len(same.vulns) == 1
+    assert other.unavailable is not None and other.vulns == []
 
 
 # --- querybatch pagination and rejection -------------------------------------------

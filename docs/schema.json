@@ -373,6 +373,11 @@
           "default": false,
           "title": "Ransomware",
           "type": "boolean"
+        },
+        "stale": {
+          "default": false,
+          "title": "Stale",
+          "type": "boolean"
         }
       },
       "required": [
@@ -400,6 +405,18 @@
           ],
           "default": null,
           "title": "Version"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
         }
       },
       "required": [

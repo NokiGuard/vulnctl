@@ -66,7 +66,7 @@ def _kev(kev: KevData | Unavailable) -> str:
     if isinstance(kev, Unavailable):
         return _na(kev)
     if not kev.listed:
-        return "no"
+        return "no (stale)" if kev.stale else "no"
     return "yes (ransomware)" if kev.ransomware else "yes"
 
 
