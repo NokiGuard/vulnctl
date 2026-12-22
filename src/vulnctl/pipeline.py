@@ -301,7 +301,7 @@ async def enrich_sbom(
         IngestError: on a malformed SBOM (fail loud on input); discovery and
             enrichment degradations surface in the run metadata instead.
     """
-    packages, warnings = parse_sbom(sbom_path)
+    packages, warnings, skipped = parse_sbom(sbom_path)
     own_client = client is None
     if client is None:
         client = default_client()
@@ -317,7 +317,7 @@ async def enrich_sbom(
             client=client,
             offline=offline,
             extra_degradations=[*warnings, *discovery_warnings],
-            unchecked=unchecked,
+            unchecked=[*skipped, *unchecked],
             progress=progress,
             credentials=credentials,
         )

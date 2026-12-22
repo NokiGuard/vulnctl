@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from conftest import FIXTURES_DIR, MakeClient
+from test_output_table import _result
 from vulnctl.cache import Cache
 from vulnctl.context import OrgContext
 from vulnctl.models import (
@@ -138,3 +139,13 @@ async def test_markdown_structure(cache: Cache, fixture_client: MakeClient) -> N
     # The appendix carries the sourced decision path.
     assert "`exploitation` = `active` _(kev)_" in report
     assert "`exploitation` = `poc` _(exploits)_" in report
+
+
+def test_unchecked_inputs_and_stale_kev_are_reported() -> None:
+    row = _result("CVE-2024-0001", decision=Decision.TRACK, kev=KevData(listed=False, stale=True))
+    metadata = RunMetadata(
+        sources=["kev"], offline=False, cache_hit_rate={}, unchecked=["pkg:npm/a@1", "pkg:npm/b@1"]
+    )
+    report = render_markdown([row], metadata)
+    assert "**Not checked:** 2 input(s)" in report
+    assert "no (stale)" in report

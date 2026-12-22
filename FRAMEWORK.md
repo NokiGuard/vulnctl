@@ -64,7 +64,7 @@ Verdict            # produced by the SSVC engine
 
 ### 3.1 Ingest layer
 - One parser module per input type; all return `list[Finding]`
-- SBOM path additionally performs component→CVE resolution via the OSV batch endpoint (this is the one place ingest touches the network, via the OSV adapter). OS packages are queried by source package and distro release; an advisory bundling several CVEs yields one finding each
+- SBOM path additionally performs component→CVE resolution via the OSV batch endpoint (this is the one place ingest touches the network, via the OSV adapter). OS packages are queried by the name (source, binary, or both) and release their distro's advisories are filed under, and an empty answer that can't be told apart from an unknown name or distro counts as unchecked; an advisory bundling several CVEs yields one finding each
 - Hard-fails with actionable errors on malformed input files
 
 ### 3.2 Source adapters
@@ -155,8 +155,8 @@ Validated on load; unknown keys are errors (catch typos early).
 |---|---|
 | Malformed input file (SBOM/Grype/context) | Hard error, actionable message, exit 1 |
 | Intel source down / rate-limited | Degrade: field = `Unavailable`, noted in path + run metadata, exit 0 — unless `--fail-on` is set and the gap could change its answer (exit 3) |
-| Package lookup or ID resolution failed | Listed in `RunMetadata.unchecked`; same `--fail-on` rule |
-| KEV feed down | Newest local catalog (cache or bundled snapshot), noted in run metadata |
+| Package lookup or ID resolution failed | Listed in `RunMetadata.unchecked`; same `--fail-on` rule. Also versioned software components without a purl |
+| KEV feed down | Newest local catalog (cache or bundled snapshot), noted in run metadata and marked `stale`; `--fail-on` treats its "not listed" as unknown |
 | Cache file damaged / unwritable | Warn, run with an in-memory cache |
 | Unknown CVE ID | Included in output as `not_found`, doesn't abort the batch |
 | Tree/schema validation failure | Hard error (a broken tree must never silently mis-decide) |

@@ -14,7 +14,7 @@ item: there is a new exit code.**
 ### Changed
 
 - **`--fail-on` no longer passes on missing data.** When no finding meets the
-  threshold but data that could not be fetched might have changed that, the
+  threshold but missing or stale data might have changed that, the
   gate exits `3` instead of `0` and says why on stderr. Before, an OSV outage
   or an `--offline` run with a cold cache gave "0 findings" and a green check.
   Gaps that can't affect the result still pass. `--allow-incomplete` restores
@@ -39,13 +39,20 @@ item: there is a new exit code.**
 ### Fixed
 
 - **OS packages in SBOMs.** Debian, Ubuntu, Alpine, Rocky, AlmaLinux, Red Hat,
-  Wolfi, and Chainguard advisories now resolve to their CVEs, so KEV, EPSS, and
+  SUSE, openSUSE, Wolfi, Chainguard, and other distro advisories now resolve to their CVEs, so KEV, EPSS, and
   NVD apply; PwnKit in a Debian SBOM used to rank Track\* as an unknown ID.
-  Lookups use the source package and distro release, so Alpine packages are
-  found at all and Debian/Ubuntu ones no longer report other releases'
-  vulnerabilities. Distros OSV does not cover are reported as not checked.
+  Lookups use the package name (source, binary, or both) and release each
+  distro files advisories under, read from Syft or Trivy SBOMs. So Alpine
+  packages are found at all, and Debian/Ubuntu ones no longer report other
+  releases' vulnerabilities. A package OSV may simply not know is reported as
+  not checked.
+- **SBOM components without a purl** count as not checked if they are versioned
+  software. An SBOM made up only of those used to pass any gate.
 - A KEV outage falls back to the newest cached or bundled catalog, after
-  retrying, instead of dropping KEV data. The run notes the substitution.
+  retrying, instead of dropping KEV data. The run notes the substitution, marks
+  the answers stale (`kev.stale` in JSON), and does not let `--fail-on` pass on
+  an old copy's "not listed". An empty feed counts as an outage.
+- An invalid Unicode escape in an input file is a clean input error.
 - OSV results beyond the first 1,000 per package are fetched.
 - One malformed purl no longer fails the lookup of up to 99 other packages.
 - A CVE that NVD has not scored yet is re-checked after a day, not a week.

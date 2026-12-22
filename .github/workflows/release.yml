@@ -114,11 +114,19 @@ jobs:
           ./.relenv/bin/vulnctl enrich --grype grype.json --fail-on act
           # KEV-listed does not imply ACT: without automatable=yes it is ATTEND.
           # No release ships a dependency that is known to be exploited, so check
-          # for that directly. (Second run answers from cache.)
-          ./.relenv/bin/vulnctl enrich --grype grype.json --only-kev -f json > kev.json
-          if [ "$(jq '.results | length' kev.json)" -gt 0 ]; then
-            echo "::error::KEV-listed dependency — release blocked"
-            jq -r '.results[] | "  - \(.finding.package.purl // "?"): \(.finding.cve_id)"' kev.json
+          # for that directly. (Second run answers from cache.) A finding whose
+          # KEV status is stale or unavailable is not known to be clear, so it
+          # blocks too; "not_found" means it has no CVE ID to look up.
+          ./.relenv/bin/vulnctl enrich --grype grype.json -f json > report.json
+          jq -r '.results[]
+            | .finding as $f | .enrichment.kev
+            | if .listed then "KEV-listed"
+              elif .stale or (.reason and .reason != "not_found") then "KEV status unknown"
+              else empty end
+            | "\(.): \($f.package.purl // "?") \($f.cve_id)"' report.json > blocked.txt
+          if [ -s blocked.txt ]; then
+            echo "::error::Dependency is KEV-listed, or KEV could not be checked — release blocked"
+            cat blocked.txt
             exit 1
           fi
 

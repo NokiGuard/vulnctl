@@ -27,6 +27,7 @@ from vulnctl.models import (
     ExploitData,
     Finding,
     IngestSource,
+    KevData,
     PackageRef,
     RankedResult,
     RunMetadata,
@@ -244,3 +245,12 @@ def test_help_uri_points_at_a_site_that_knows_the_id(vuln_id: str, uri: str) -> 
     doc = build_sarif([_ranked(vuln_id, decision=Decision.ACT)], _META)
     _validate(doc)
     assert doc["runs"][0]["tool"]["driver"]["rules"][0]["helpUri"] == uri
+
+
+def test_unchecked_inputs_and_stale_kev_are_in_the_log() -> None:
+    row = _result("CVE-2024-0001", decision=Decision.TRACK, kev=KevData(listed=False, stale=True))
+    doc = build_sarif([row], _META.model_copy(update={"unchecked": ["pkg:npm/a@1"]}))
+    _validate(doc)
+    run = doc["runs"][0]
+    assert run["properties"]["uncheckedInputs"] == 1
+    assert run["results"][0]["properties"]["kevStale"] is True

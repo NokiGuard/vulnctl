@@ -95,7 +95,7 @@ def _kev_cell(kev: KevData | Unavailable) -> str:
     if isinstance(kev, Unavailable):
         return _na(kev)
     if not kev.listed:
-        return "no"
+        return "[yellow]no (stale)[/yellow]" if kev.stale else "no"
     ransomware = " [bold red]ransomware[/bold red]" if kev.ransomware else ""
     return f"[red]yes[/red]{ransomware}"
 
@@ -156,7 +156,8 @@ def build_summary(
     Counts always cover the *unfiltered* results; ``shown`` (when it differs)
     marks how many rows the display filters let through — a hidden Act must
     still appear in this line. ``unchecked`` inputs are called out because a
-    low count means nothing if packages were never looked up.
+    low count means nothing if packages were never looked up, and stale KEV
+    data because "no" then only means "not yet listed in an older copy".
     """
     counts = Counter(result.verdict.decision for result in results)
     line = Text(f"{len(results)} finding(s)")
@@ -176,6 +177,9 @@ def build_summary(
     if kev_listed:
         line.append(" · ")
         line.append(f"{kev_listed} KEV-listed", style="red")
+    if any(isinstance(r.enrichment.kev, KevData) and r.enrichment.kev.stale for r in results):
+        line.append(" · ")
+        line.append("KEV data stale", style="bold yellow")
     if unchecked:
         line.append(" · ")
         line.append(f"{unchecked} input(s) NOT checked", style="bold yellow")

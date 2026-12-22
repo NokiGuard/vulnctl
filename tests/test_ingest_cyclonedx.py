@@ -50,21 +50,21 @@ def _minimal(**patches: object) -> str:
 
 
 def test_parse_syft_15_sbom() -> None:
-    packages, warnings = parse_sbom(NPM_SBOM)
+    packages, warnings, _ = parse_sbom(NPM_SBOM)
     assert PackageRef(purl="pkg:npm/lodash@4.17.20", version="4.17.20") in packages
     assert PackageRef(purl="pkg:npm/left-pad@1.3.0", version="1.3.0") in packages
     assert warnings == ["sbom: skipped 1 component(s) without a purl"]
 
 
 def test_parse_syft_14_sbom() -> None:
-    packages, warnings = parse_sbom(PY_SBOM)
+    packages, warnings, _ = parse_sbom(PY_SBOM)
     assert PackageRef(purl="pkg:pypi/jinja2@2.4.1", version="2.4.1") in packages
     assert warnings == ["sbom: skipped 1 component(s) without a purl"]
 
 
 def test_parse_syft_16_sbom() -> None:
     # Modern Syft defaults to CycloneDX 1.6; it must parse like 1.4/1.5.
-    packages, warnings = parse_sbom(FIXTURES_DIR / "sbom" / "npm-app-1.6.cdx.json")
+    packages, warnings, _ = parse_sbom(FIXTURES_DIR / "sbom" / "npm-app-1.6.cdx.json")
     assert PackageRef(purl="pkg:npm/lodash@4.17.20", version="4.17.20") in packages
     assert warnings == ["sbom: skipped 1 component(s) without a purl"]
 
@@ -110,19 +110,19 @@ def test_oversized_sbom_rejected_before_parsing(tmp_path: Path) -> None:
 
 
 def test_empty_components_is_valid_but_warned(tmp_path: Path) -> None:
-    packages, warnings = parse_sbom(_write(tmp_path, _minimal(components=[])))
+    packages, warnings, _ = parse_sbom(_write(tmp_path, _minimal(components=[])))
     assert packages == []
     assert warnings == ["sbom: no components found"]
 
 
 def test_duplicate_components_deduped(tmp_path: Path) -> None:
     component = {"purl": "pkg:npm/lodash@4.17.20", "version": "4.17.20"}
-    packages, _ = parse_sbom(_write(tmp_path, _minimal(components=[component, component])))
+    packages, _, _ = parse_sbom(_write(tmp_path, _minimal(components=[component, component])))
     assert packages == [PackageRef(purl="pkg:npm/lodash@4.17.20", version="4.17.20")]
 
 
 def test_component_without_version_field(tmp_path: Path) -> None:
-    packages, _ = parse_sbom(_write(tmp_path, _minimal(components=[{"purl": "pkg:npm/x"}])))
+    packages, _, _ = parse_sbom(_write(tmp_path, _minimal(components=[{"purl": "pkg:npm/x"}])))
     assert packages == [PackageRef(purl="pkg:npm/x", version=None)]
 
 
@@ -203,7 +203,9 @@ def test_failed_discovery_becomes_warning_not_silent_gap() -> None:
     ]
     findings, warnings, unchecked = findings_from_package_vulns(package_vulns)
     assert findings == []
-    assert warnings == ["sbom: pkg:npm/lodash@4.17.20: OSV discovery unavailable (offline)"]
+    assert warnings == [
+        "sbom: pkg:npm/lodash@4.17.20: OSV discovery unavailable (offline: not in cache)"
+    ]
     assert unchecked == ["pkg:npm/lodash@4.17.20"]  # a CI gate must not read this as clean
 
 
@@ -252,7 +254,7 @@ def test_nested_components_are_read_in_document_order(tmp_path: Path) -> None:
     }
     path = tmp_path / "nested.cdx.json"
     path.write_text(json.dumps(sbom))
-    packages, _ = parse_sbom(path)
+    packages, _, _ = parse_sbom(path)
     assert [p.purl for p in packages] == [f"pkg:npm/{n}" for n in "abcd"]
 
 
@@ -271,3 +273,74 @@ def test_malformed_nested_components_name_their_position(
     path.write_text(json.dumps(sbom))
     with pytest.raises(IngestError, match=message):
         parse_sbom(path)
+
+
+def _sbom(tmp_path: Path, *components: dict[str, object]) -> Path:
+    path = tmp_path / "in.cdx.json"
+    doc = {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [*components]}
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def test_only_versioned_software_without_a_purl_is_unchecked(tmp_path: Path) -> None:
+    path = _sbom(
+        tmp_path,
+        {
+            "type": "library",
+            "group": "org.apache.logging.log4j",
+            "name": "log4j-core",
+            "version": "2.14.0",
+        },
+        {"type": "application", "name": "package-lock.json"},  # Trivy: a lockfile
+        {"type": "operating-system", "name": "debian", "version": "11"},
+        {"type": "file", "name": "/etc/passwd"},
+    )
+    packages, warnings, unchecked = parse_sbom(path)
+    assert packages == []
+    assert warnings == ["sbom: skipped 4 component(s) without a purl"]
+    assert unchecked == ["org.apache.logging.log4j/log4j-core@2.14.0"]
+
+
+def _trivy(**source: str) -> list[dict[str, str]]:
+    return [{"name": f"aquasecurity:trivy:Src{k}", "value": v} for k, v in source.items()]
+
+
+@pytest.mark.parametrize(
+    ("purl", "properties", "source"),
+    [
+        (
+            "pkg:deb/debian/libssl1.1@1.1.1n-0?distro=debian-11.3",
+            _trivy(Name="openssl", Version="1.1.1n", Release="0"),
+            "openssl@1.1.1n-0",
+        ),
+        (
+            "pkg:rpm/rocky/openssl-libs@3.0.7-1.el9?epoch=1",
+            _trivy(Name="openssl", Version="3.0.7", Release="1.el9", Epoch="1"),
+            "openssl@1:3.0.7-1.el9",
+        ),
+        ("pkg:deb/debian/libssl1.1@1", _trivy(Name="openssl"), "openssl"),
+        # Syft states the source in the purl, and only when the name differs.
+        ("pkg:deb/debian/sudo@1.9", [{"name": "syft:package:type", "value": "deb"}], "sudo"),
+        ("pkg:deb/debian/libssl1.1@1?upstream=openssl", [{"name": "syft:x", "value": ""}], None),
+        ("pkg:deb/debian/libssl1.1@1", None, None),  # another generator: not known
+        ("pkg:npm/lodash@4", [{"name": "syft:package:type", "value": "npm"}], None),
+    ],
+)
+def test_source_package_is_read_from_the_generator(
+    tmp_path: Path, purl: str, properties: object, source: str | None
+) -> None:
+    component = {"type": "library", "name": "x", "purl": purl, "properties": properties}
+    packages, _, _ = parse_sbom(_sbom(tmp_path, component))
+    assert packages[0].source == source
+
+
+def test_unpaired_surrogate_is_an_input_error(tmp_path: Path) -> None:
+    path = _sbom(tmp_path, {"purl": "pkg:deb/debian/x\ud800", "version": "1"})
+    with pytest.raises(IngestError, match="invalid Unicode escape"):
+        parse_sbom(path)
+
+
+def test_paired_surrogates_are_fine(tmp_path: Path) -> None:
+    path = _sbom(tmp_path, {"purl": "pkg:npm/x", "version": "1", "description": "\U0001f600"})
+    assert "\\ud83d" in path.read_text()
+    assert len(parse_sbom(path)[0]) == 1

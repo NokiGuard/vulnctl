@@ -18,12 +18,11 @@ reported path.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
 
-from vulnctl.ingest import IngestError
+from vulnctl.ingest import IngestError, load_json
 from vulnctl.models import CVE_ID_RE, Finding, IngestSource, PackageRef
 
 MAX_GRYPE_FILE_BYTES = 64 * 1024 * 1024
@@ -60,10 +59,7 @@ def parse_grype_json(text: str, *, origin: str) -> tuple[list[Finding], list[str
         IngestError: on invalid JSON, a document without a ``matches`` list,
             or a structurally malformed match.
     """
-    try:
-        raw = json.loads(text)
-    except (ValueError, RecursionError) as exc:
-        raise IngestError(f"{origin}: not valid JSON ({exc})") from exc
+    raw = load_json(text, origin)
     if not isinstance(raw, dict):
         raise IngestError(f"{origin}: root must be a JSON object")
     if "matches" not in raw:

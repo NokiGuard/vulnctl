@@ -28,6 +28,10 @@ EPSS, then CVSS — the same order as the table and other formats.
 vulnerabilities could not be determined. When it is not empty, `results` may be
 missing findings.
 
+`enrichment.kev.stale` is true when the KEV feed was unreachable and an older
+copy answered; `"listed": false` is then not conclusive. `finding.package.source`
+is the distro source package when the SBOM names it outside the purl.
+
 ## `results[i]`
 
 Each result is a `RankedResult`: `finding` + `enrichment` + `verdict`.
@@ -69,7 +73,7 @@ and a `value_source` of `"default"` on the affected decision-path step.
   "results": [{
     "finding": { "cve_id": "CVE-2021-44228", "source": "cli", "package": null },
     "enrichment": {
-      "kev":  { "listed": true, "date_added": "2021-12-10", "ransomware": true },
+      "kev":  { "listed": true, "date_added": "2021-12-10", "ransomware": true, "stale": false },
       "cvss": { "reason": "offline", "detail": "NVD has no bundled snapshot; cache miss" },
       "exploits": { "edb_ids": ["..."], "msf_modules": ["..."], "nuclei_templates": ["..."] }
     },

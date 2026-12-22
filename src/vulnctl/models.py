@@ -64,6 +64,9 @@ class PackageRef(BaseModel):
 
     purl: str
     version: str | None = None
+    #: Distro source package, as ``name`` or ``name@version``, when the SBOM
+    #: states it somewhere other than the purl. See :func:`distro_source`.
+    source: str | None = None
 
 
 def purl_parts(purl: str) -> tuple[str, dict[str, str]]:
@@ -74,15 +77,22 @@ def purl_parts(purl: str) -> tuple[str, dict[str, str]]:
 
 
 def distro_source(package: PackageRef) -> tuple[str, str | None] | None:
-    """(source package name, source version) for a deb/apk binary package.
+    """(source package name, source version) for a deb/apk/rpm binary package.
 
-    Distro advisories are filed against *source* packages (``openssl``), while
-    SBOMs list the installed binaries (``libssl1.1``). Syft records the link in
-    the purl's ``upstream`` qualifier, as ``name`` or ``name@version``.
+    Most distro advisories are filed against *source* packages (``openssl``),
+    while SBOMs list the installed binaries (``libssl1.1``). Syft records the
+    link in the purl's ``upstream`` qualifier: ``name`` or ``name@version``, or
+    for rpm the source file name, ``openssl-3.0.1-1.el9.src.rpm``, which omits
+    the epoch. Other generators state it elsewhere; ingest puts that in
+    ``PackageRef.source``. None means the source package is not known.
     """
-    if not package.purl.startswith(("pkg:deb/", "pkg:apk/")):
+    if not package.purl.startswith(("pkg:deb/", "pkg:apk/", "pkg:rpm/")):
         return None
-    upstream = purl_parts(package.purl)[1].get("upstream", "")
+    qualifiers = purl_parts(package.purl)[1]
+    upstream = package.source or qualifiers.get("upstream", "")
+    if (srpm := re.fullmatch(r"(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm", upstream)) is not None:
+        epoch = qualifiers.get("epoch")
+        return srpm[1], f"{epoch}:{srpm[2]}" if epoch else srpm[2]
     name, _, version = upstream.partition("@")
     return (name, version or None) if name else None
 
@@ -132,6 +142,9 @@ class KevData(BaseModel):
     listed: bool
     date_added: date | None = None
     ransomware: bool = False
+    #: The live feed was unreachable and an older copy answered. ``listed=False``
+    #: then only means "not listed as of that copy".
+    stale: bool = False
 
 
 class CvssData(BaseModel):

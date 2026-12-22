@@ -70,7 +70,7 @@ async def test_unreachable_feed_falls_back_to_the_bundled_snapshot(
         results = await adapter.fetch(["CVE-2021-44228"])
 
     data = results["CVE-2021-44228"].data
-    assert isinstance(data, KevData) and data.listed
+    assert isinstance(data, KevData) and data.listed and data.stale
     assert calls == 3  # retried before giving up
     (note,) = adapter.notes  # the substitution is never silent
     assert "feed unreachable; used the bundled catalog from " in note
@@ -233,3 +233,28 @@ async def test_progress_advances_sum_to_requested_ids(
         adapter.progress = calls.append
         await adapter.fetch(["CVE-2021-44228", "GHSA-mh6f-8j2x-4483"])
     assert sum(calls) == 2
+
+
+@pytest.mark.parametrize("vulnerabilities", [[], [{"cve": "CVE-2021-44228"}]])
+async def test_feed_without_usable_entries_is_an_outage_not_an_empty_catalog(
+    cache: Cache, fixture_client: MakeClient, vulnerabilities: list[object]
+) -> None:
+    feed = {"vulnerabilities": vulnerabilities}
+    async with fixture_client(lambda request: httpx.Response(200, json=feed)) as client:
+        adapter = KevAdapter(client, cache)
+        results = await adapter.fetch(["CVE-2021-44228"])
+    data = results["CVE-2021-44228"].data
+    assert isinstance(data, KevData) and data.listed and data.stale
+    assert len(adapter.notes) == 1
+    assert cache.stats().total_entries == 0
+
+
+async def test_empty_catalog_cached_by_an_older_version_is_ignored(
+    cache: Cache, fixture_client: MakeClient
+) -> None:
+    cache.set("kev", "catalog", _KevCatalog(entries={}).model_dump_json())
+    async with fixture_client(lambda request: httpx.Response(503)) as client:
+        results = await KevAdapter(client, cache, offline=True).fetch(["CVE-2021-44228"])
+    data = results["CVE-2021-44228"].data
+    assert isinstance(data, KevData) and data.listed
+    assert data.stale is False  # offline asked for local data
