@@ -57,7 +57,7 @@ def enrich(
     ] = None,
     sbom_path: Annotated[
         Path | None,
-        typer.Option("--sbom", help="CycloneDX 1.4-1.6 JSON SBOM; components resolve via OSV."),
+        typer.Option("--sbom", help="CycloneDX 1.4-1.7 JSON SBOM; components resolve via OSV."),
     ] = None,
     grype_source: Annotated[
         str | None,

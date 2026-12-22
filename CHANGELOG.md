@@ -31,6 +31,8 @@ item: there is a new exit code.**
 
 ### Added
 
+- CycloneDX 1.7 SBOMs, which current Syft versions write by default. `--sbom`
+  used to reject them.
 - CVSS v4.0 scores, used when NVD publishes no v3 score. Many newer CVEs have
   only v4 and used to show no CVSS at all.
 - `run.unchecked` in JSON output (additive; `schema_version` stays `"1"`),

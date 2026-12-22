@@ -16,7 +16,7 @@ to engineering and leadership instead of hand-waving at a number.
 
 ## What it does
 
-- **Ingest** a list of CVE or GHSA IDs, a CycloneDX SBOM (1.4–1.6), or Grype
+- **Ingest** a list of CVE or GHSA IDs, a CycloneDX SBOM (1.4–1.7), or Grype
   scanner JSON. GHSA identifiers alias-resolve to CVEs via OSV.
 - **Enrich** each finding from EPSS (exploit probability), CISA KEV (known
   exploited + ransomware), NVD (CVSS vector, CWE), OSV/GHSA (affected/fixed

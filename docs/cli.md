@@ -48,7 +48,7 @@ vulnctl enrich [OPTIONS] [VULN_ID...]
 
 | Option | Value | What it does |
 |---|---|---|
-| `--sbom` | `PATH` | CycloneDX 1.4–1.6 JSON SBOM; components, nested ones included, resolve to CVEs via OSV. See [OS packages](#os-packages-in-sboms). |
+| `--sbom` | `PATH` | CycloneDX 1.4–1.7 JSON SBOM; components, nested ones included, resolve to CVEs via OSV. See [OS packages](#os-packages-in-sboms). |
 | `--grype` | `TEXT` | Grype JSON output file, or `-` to read stdin. |
 | `--offline` | flag | Use only cached data and bundled snapshots; never touch the network. |
 | `--context` | `PATH` | Org context YAML (default: conservative defaults). See [context.md](context.md). |
