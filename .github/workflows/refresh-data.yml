@@ -1,0 +1,65 @@
+# Monthly refresh of the bundled exploit index and KEV snapshot. The exploit
+# index has no live source, so without this every "no known exploit" answer
+# ages until someone remembers to rebuild it. Proposes a branch; never touches
+# main. See docs/releasing.md "Bundled data".
+name: refresh-data
+
+on:
+  schedule:
+    - cron: "43 5 1 * *" # 1st of the month, 05:43 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: refresh-data
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the data branch
+      pull-requests: write # propose it
+      issues: write # fallback when Actions may not open pull requests
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+
+      - name: Sync dependencies
+        run: uv sync --locked
+
+      - name: Rebuild the snapshots
+        run: |
+          uv run python scripts/build_exploit_index.py
+          uv run python scripts/build_kev_snapshot.py
+
+      - name: Test against the new data
+        # Pull requests opened with GITHUB_TOKEN don't trigger CI, so test here.
+        run: uv run pytest
+
+      - name: Propose the update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- src/vulnctl/data; then
+            echo "No changes."
+            exit 0
+          fi
+          day="$(date -u +%F)"
+          branch="data/refresh-$day"
+          title="data: refresh bundled exploit index and KEV snapshot ($day)"
+          body="Rebuilt by the refresh-data workflow; the test suite passed against this data."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add src/vulnctl/data
+          git commit -m "$title"
+          git push --force origin "$branch"
+          gh pr create --base main --head "$branch" --title "$title" --body "$body" ||
+            gh issue create --title "$title" \
+              --body "$body Open a pull request: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
