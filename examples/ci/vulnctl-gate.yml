@@ -42,7 +42,8 @@ jobs:
           sarif_file: vulnctl.sarif
           category: vulnctl
 
-      # Fails the job (exit 2) if any component has an ACT verdict. The SARIF
+      # Fails the job if any component has an ACT verdict (exit 2), or if missing
+      # data could be hiding one (exit 3; --allow-incomplete tolerates it). The SARIF
       # is already uploaded above, so the Security tab is populated either way.
       - name: Gate on ACT verdicts
         run: vulnctl enrich --sbom sbom.cdx.json --fail-on act

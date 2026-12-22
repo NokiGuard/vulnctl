@@ -19,9 +19,9 @@ from rich.markup import escape
 from vulnctl.auth import err, run_credentials
 from vulnctl.cache import Cache, open_cache
 from vulnctl.context import ContextError, load_context
+from vulnctl.gate import gate_exit_code
 from vulnctl.ingest import IngestError
 from vulnctl.models import Decision
-from vulnctl.output import gate_exit_code
 from vulnctl.output.explain import build_explain
 from vulnctl.output.render import OutputFormat, render_output
 from vulnctl.pipeline import apply_tree, resolve_inputs, run_enrichment
@@ -86,6 +86,14 @@ def enrich(
         Decision | None,
         typer.Option("--fail-on", help="Exit 2 if any finding's decision meets/exceeds this."),
     ] = None,
+    allow_incomplete: Annotated[
+        bool,
+        typer.Option(
+            "--allow-incomplete",
+            help="With --fail-on, exit 0 instead of 3 when missing data could have "
+            "changed the result.",
+        ),
+    ] = False,
     show_path: Annotated[
         bool,
         typer.Option("--show-path", help="Print each finding's decision path (table format)."),
@@ -109,7 +117,8 @@ def enrich(
 ) -> None:
     """Enrich CVE/GHSA IDs, an SBOM, or a Grype scan with intel and rank with SSVC verdicts.
 
-    Exit codes: 0 success, 1 input/config error, 2 --fail-on threshold met.
+    Exit codes: 0 success, 1 input/config error, 2 --fail-on threshold met,
+    3 --fail-on inconclusive (data that could have met it was unavailable).
     """
     try:
         findings = resolve_inputs(vuln_ids, sbom_path, grype_source)
@@ -143,7 +152,12 @@ def enrich(
         only_kev=only_kev,
         limit=limit,
     )
-    raise typer.Exit(gate_exit_code(ranked, fail_on))  # gate sees the unfiltered set
+    code, incomplete = gate_exit_code(  # sees the unfiltered set
+        ranked, metadata, org_context, tree, fail_on, allow_incomplete=allow_incomplete
+    )
+    if incomplete is not None:
+        err.print(f"[yellow]--fail-on inconclusive:[/yellow] {escape(incomplete)}")
+    raise typer.Exit(code)
 
 
 def explain(

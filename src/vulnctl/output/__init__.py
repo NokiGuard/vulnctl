@@ -29,7 +29,6 @@ __all__ = [
     "degradation_groups",
     "display_fixes",
     "filter_results",
-    "gate_exit_code",
     "result_sort_key",
     "short_purl",
 ]
@@ -195,12 +194,3 @@ def degradation_groups(degradations: list[str]) -> tuple[dict[tuple[str, str], i
             key = (match["source"], match["reason"])
             groups[key] = groups.get(key, 0) + 1
     return groups, passthrough
-
-
-def gate_exit_code(results: list[RankedResult], threshold: Decision | None) -> int:
-    """CI-gate exit code (SPEC.md FR-17): 2 if any finding's decision meets or
-    exceeds ``threshold``, else 0. ``None`` disables the gate (always 0)."""
-    if threshold is None:
-        return 0
-    tripped = any(result.verdict.decision.rank >= threshold.rank for result in results)
-    return 2 if tripped else 0

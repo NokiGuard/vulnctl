@@ -205,28 +205,6 @@ def test_package_column_only_on_package_bearing_runs() -> None:
     assert "4.17.20@4.17.20" not in text
 
 
-@pytest.mark.parametrize(
-    ("decisions", "threshold", "expected"),
-    [
-        ([Decision.ACT], Decision.ACT, 2),
-        ([Decision.ATTEND], Decision.ACT, 0),  # below threshold
-        ([Decision.ATTEND], Decision.ATTEND, 2),
-        ([Decision.TRACK, Decision.ATTEND], Decision.ATTEND, 2),  # any one meeting it trips
-        ([Decision.TRACK, Decision.TRACK_STAR], Decision.ATTEND, 0),
-        ([Decision.TRACK], Decision.TRACK, 2),  # track threshold trips on anything
-        ([Decision.ACT], None, 0),  # no gate
-        ([], Decision.ACT, 0),  # no findings
-    ],
-)
-def test_gate_exit_code(
-    decisions: list[Decision], threshold: Decision | None, expected: int
-) -> None:
-    from vulnctl.output import gate_exit_code
-
-    rows = [_result(f"CVE-2020-{i:04d}", decision=d) for i, d in enumerate(decisions)]
-    assert gate_exit_code(rows, threshold) == expected
-
-
 def test_exploits_column_renders_counts_and_none() -> None:
     rows = [
         _result(
