@@ -2,7 +2,8 @@
 
 Level mapping (FRAMEWORK.md §3.6): ACT→error, ATTEND→warning, TRACK*→note,
 TRACK→none. Each finding becomes one ``result``; each distinct CVE becomes one
-``reportingDescriptor`` (rule) whose ``helpUri`` points at the NVD detail page.
+``reportingDescriptor`` (rule) whose ``helpUri`` points at its NVD, GitHub
+advisory, or OSV page.
 The full SSVC decision path is serialized into ``result.message.markdown`` —
 the audit trail is the product — with a plain one-liner in ``message.text``.
 Verdict facts that have no standard SARIF home live in ``result.properties``.
@@ -23,9 +24,11 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import quote
 
 from vulnctl import __version__
 from vulnctl.models import (
+    GHSA_ID_RE,
     Decision,
     EpssData,
     ExploitData,
@@ -35,6 +38,7 @@ from vulnctl.models import (
     RankedResult,
     RunMetadata,
     Verdict,
+    is_cve_id,
 )
 from vulnctl.output import result_sort_key
 
@@ -44,7 +48,6 @@ SCHEMA_URI = (
     "sarif-2.1/schema/sarif-schema-2.1.0.json"
 )
 INFORMATION_URI = "https://github.com/NokiGuard/vulnctl"
-_NVD_DETAIL = "https://nvd.nist.gov/vuln/detail/"
 
 _LEVEL = {
     Decision.ACT: "error",
@@ -56,6 +59,15 @@ _LEVEL = {
 
 def _rule_description(finding: Finding) -> str:
     return finding.cve_id
+
+
+def _help_uri(vuln_id: str) -> str:
+    """The page that documents this ID; NVD knows only CVEs."""
+    if is_cve_id(vuln_id):
+        return f"https://nvd.nist.gov/vuln/detail/{vuln_id}"
+    if GHSA_ID_RE.fullmatch(vuln_id):
+        return f"https://github.com/advisories/{vuln_id}"
+    return f"https://osv.dev/vulnerability/{quote(vuln_id, safe='')}"
 
 
 def _path_markdown(verdict: Verdict) -> str:
@@ -141,7 +153,7 @@ def build_sarif(
                 {
                     "id": cve_id,
                     "shortDescription": {"text": _rule_description(result.finding)},
-                    "helpUri": f"{_NVD_DETAIL}{cve_id}",
+                    "helpUri": _help_uri(cve_id),
                 }
             )
 
@@ -159,6 +171,7 @@ def build_sarif(
             "offline": metadata.offline,
             "sources": metadata.sources,
             "degradedFields": len(metadata.degradations),
+            "uncheckedInputs": len(metadata.unchecked),
         },
     }
     return {"$schema": SCHEMA_URI, "version": SARIF_VERSION, "runs": [run]}

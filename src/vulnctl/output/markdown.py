@@ -133,6 +133,11 @@ def _summary(ranked: list[RankedResult], metadata: RunMetadata) -> list[str]:
         if other:
             gaps.append(f"{len(other)} note(s) — see JSON output")
         lines.append(f"- **Data gaps:** {'; '.join(gaps)}")
+    if metadata.unchecked:
+        lines.append(
+            f"- **Not checked:** {len(metadata.unchecked)} input(s) whose vulnerabilities "
+            "could not be determined — see JSON output"
+        )
     if metadata.offline:
         lines.append(
             "- _Generated in offline mode: some sources answered from cache/snapshot only._"

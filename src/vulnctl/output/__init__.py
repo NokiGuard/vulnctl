@@ -8,6 +8,7 @@ severity desc → EPSS desc → CVSS desc, with unavailable scores sorting last.
 from __future__ import annotations
 
 import re
+from urllib.parse import unquote
 
 from vulnctl.models import (
     CvssData,
@@ -17,6 +18,8 @@ from vulnctl.models import (
     PackageRef,
     RankedResult,
     VersionData,
+    distro_source,
+    purl_parts,
 )
 
 __all__ = [
@@ -84,19 +87,67 @@ def display_fixes(result: RankedResult) -> list[str]:
     package, that package's entries win and render as the bare version —
     the "upgrade to X" answer. Otherwise every entry is kept with the
     redundant ``pkg:`` scheme dropped. Deduplicated, order preserved.
+
+    Distro fixes are filed per release under the source package, so a Debian
+    11 ``libssl1.1`` matches ``openssl``'s Debian 11 entry only: another
+    release's fixed version is not something this host can install.
     """
     versions = result.enrichment.versions
     if not isinstance(versions, VersionData):
         return []
     entries = [entry.removeprefix("pkg:") for entry in versions.fixed]
     if result.finding.package is not None:
-        short = short_purl(result.finding.package)
-        head, sep, tail = short.rpartition("@")
-        base = head if sep and tail and "/" not in tail and head else short
-        own = [e.removeprefix(f"{base} ") for e in entries if e.startswith(f"{base} ")]
-        if own:
+        own = _own_fixes(result.finding.package, entries)
+        if own is not None:
             entries = own
     return list(dict.fromkeys(entries))
+
+
+def _own_fixes(package: PackageRef, entries: list[str]) -> list[str] | None:
+    """Bare fix versions for ``package`` itself; None if no entry names it."""
+    short = short_purl(package)
+    head, sep, tail = short.rpartition("@")
+    base = unquote(head if sep and tail and "/" not in tail and head else short)
+    names = {base}
+    if (source := distro_source(package)) is not None:
+        names.add(f"{base.rpartition('/')[0]}/{source[0]}")
+
+    release = _release(purl_parts(package.purl)[1].get("distro", ""))
+    own: list[str] | None = None
+    for entry in entries:
+        label, sep, version = entry.partition(" ")
+        name, qualifiers = purl_parts(label)
+        if not sep or unquote(name) not in names:
+            continue
+        own = own if own is not None else []
+        fixed_in = _release(qualifiers.get("distro", ""))
+        if release and fixed_in and not _covers(fixed_in, release):
+            continue
+        own.append(version)
+    return own
+
+
+#: OSV ecosystem spellings → the ``distro`` qualifier spelling SBOM tools use.
+_DISTRO_FAMILY = {
+    "rocky-linux": "rocky",
+    "red-hat-enterprise_linux": "rhel",
+    "redhat": "rhel",
+}
+
+_Release = tuple[str, list[str]]
+
+
+def _release(distro: str) -> _Release | None:
+    """``debian-11.6`` / ``alpine-v3.17`` → (family, version parts); None if unversioned."""
+    match = re.match(r"([a-z_-]*?)-?v?(\d+(?:\.\d+)*)", distro.lower())
+    if match is None:
+        return None
+    return _DISTRO_FAMILY.get(match[1], match[1]), match[2].split(".")
+
+
+def _covers(fixed_in: _Release, host: _Release) -> bool:
+    """Does a fix filed for ``fixed_in`` apply to ``host``? ``debian-11`` covers 11.6."""
+    return fixed_in[0] == host[0] and host[1][: len(fixed_in[1])] == fixed_in[1]
 
 
 def filter_results(

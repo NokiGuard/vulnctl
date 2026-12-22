@@ -28,7 +28,7 @@ from vulnctl.models import (
     Verdict,
     VersionData,
 )
-from vulnctl.output import result_sort_key
+from vulnctl.output import display_fixes, result_sort_key
 from vulnctl.output.table import build_paths, build_summary, build_table
 
 _META = SourceMeta(source="test", fetched_at=datetime(2026, 7, 4, tzinfo=UTC), cache_hit=False)
@@ -414,3 +414,40 @@ def test_table_breaks_into_sections_per_decision() -> None:
 
     mixed = [*same, _result("CVE-2020-3333", decision=Decision.TRACK)]
     assert "├" in _render(build_table(mixed, _METADATA))  # tier change draws a rule
+
+
+@pytest.mark.parametrize(
+    ("purl", "expected"),
+    [
+        ("pkg:deb/debian/libssl1.1@1?upstream=openssl&distro=debian-11.6", ["1.1.1n-0+deb11u6"]),
+        ("pkg:deb/debian/openssl@1?distro=debian-12", ["3.0.15-1~deb12u1"]),
+        ("pkg:deb/debian/openssl@1?distro=debian-10", []),  # no fix for this release
+        ("pkg:deb/debian/openssl@1", ["1.1.1n-0+deb11u6", "3.0.15-1~deb12u1"]),
+    ],
+)
+def test_distro_fixes_are_scoped_to_the_host_release(purl: str, expected: list[str]) -> None:
+    fixed = [
+        "pkg:deb/debian/openssl?distro=debian-11 1.1.1n-0+deb11u6",
+        "pkg:deb/debian/openssl?distro=debian-12 3.0.15-1~deb12u1",
+    ]
+    row = _result(
+        "CVE-2024-9143",
+        decision=Decision.TRACK,
+        package=PackageRef(purl=purl, version="1"),
+        versions=VersionData(fixed=fixed),
+    )
+    assert display_fixes(row) == expected
+
+
+def test_encoded_npm_scope_matches_its_own_fix() -> None:
+    row = _result(
+        "CVE-2023-45133",
+        decision=Decision.TRACK,
+        package=PackageRef(purl="pkg:npm/@babel/traverse@7.0.0", version="7.0.0"),
+        versions=VersionData(fixed=["pkg:npm/%40babel/traverse 7.23.2"]),
+    )
+    assert display_fixes(row) == ["7.23.2"]
+
+
+def test_summary_calls_out_unchecked_inputs() -> None:
+    assert "0 finding(s) · 4 input(s) NOT checked" in build_summary([], unchecked=4).plain

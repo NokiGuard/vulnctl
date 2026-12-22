@@ -65,4 +65,4 @@ def render_output(
     console.print(build_table(shown, metadata))
     if show_path:
         console.print(build_paths(shown))
-    console.print(build_summary(ranked, shown=len(shown)))
+    console.print(build_summary(ranked, shown=len(shown), unchecked=len(metadata.unchecked)))
