@@ -411,7 +411,19 @@ def test_cache_purge_single_source() -> None:
         assert cache.stats().entries_by_source == {"kev": 1}
 
 
-# --- override typos and an unusable cache ---------------------------------------------
+# --- inconclusive gate, override typos, and an unusable cache --------------------------
+
+
+def test_fail_on_is_inconclusive_when_packages_were_never_checked() -> None:
+    args = ["enrich", "--offline", "--sbom", str(NPM_SBOM), "--fail-on", "act"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 3
+    assert "NOT checked" in result.stdout
+    assert "--fail-on inconclusive" in result.stderr
+
+    allowed = runner.invoke(app, [*args, "--allow-incomplete"])
+    assert allowed.exit_code == 0
+    assert "--fail-on inconclusive" in allowed.stderr  # tolerated, still said out loud
 
 
 def test_override_typo_is_an_error_not_a_no_op(tmp_path: Path) -> None:
