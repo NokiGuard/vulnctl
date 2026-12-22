@@ -29,7 +29,7 @@ def main() -> int:
     current = (
         _reduce_feed(json.loads(gzip.decompress(_OUT.read_bytes()))) if _OUT.exists() else None
     )
-    refuse_shrinkage(len(catalog.entries), len(current.entries) if current is not None else 0)
+    refuse_shrinkage("KEV entries", len(catalog.entries), len(current.entries) if current else 0)
     _OUT.write_bytes(gzip.compress(body, mtime=0))
     print(f"wrote {_OUT} — {len(catalog.entries):,} CVEs, released {catalog.date_released.date()}")
     return 0
