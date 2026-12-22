@@ -49,3 +49,17 @@ def test_losing_one_small_source_is_refused(
         script.main()
     assert out.read_bytes() == before
     assert len(json.loads(gzip.decompress(before))["cves"]) == 100
+
+
+def test_equal_content_is_not_rewritten(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Same content, other gzip header: git would report a change that isn't one.
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from build_exploit_index import write_if_changed
+
+    path = tmp_path / "data.json.gz"
+    original = gzip.compress(b"{}", mtime=1_700_000_000)
+    path.write_bytes(original)
+    assert write_if_changed(path, b"{}") is False
+    assert path.read_bytes() == original
+    assert write_if_changed(path, b"[]") is True
+    assert gzip.decompress(path.read_bytes()) == b"[]"

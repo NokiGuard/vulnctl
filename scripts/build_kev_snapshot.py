@@ -14,7 +14,7 @@ import json
 import sys
 from pathlib import Path
 
-from build_exploit_index import _fetch, refuse_shrinkage
+from build_exploit_index import _fetch, refuse_shrinkage, write_if_changed
 
 from vulnctl.adapters.kev import FEED_URL, _reduce_feed
 
@@ -30,8 +30,8 @@ def main() -> int:
         _reduce_feed(json.loads(gzip.decompress(_OUT.read_bytes()))) if _OUT.exists() else None
     )
     refuse_shrinkage("KEV entries", len(catalog.entries), len(current.entries) if current else 0)
-    _OUT.write_bytes(gzip.compress(body, mtime=0))
-    print(f"wrote {_OUT} — {len(catalog.entries):,} CVEs, released {catalog.date_released.date()}")
+    write_if_changed(_OUT, body)
+    print(f"{len(catalog.entries):,} CVEs, released {catalog.date_released.date()}")
     return 0
 
 
