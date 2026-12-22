@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from vulnctl.cache import Cache, default_cache_path
+from vulnctl.cache import Cache, CacheError, default_cache_path, open_cache
 
 TTL = timedelta(hours=24)
 
@@ -110,3 +110,48 @@ def test_parent_dirs_created(tmp_path: Path) -> None:
     with Cache(path=tmp_path / "deep" / "nested" / "cache.db") as c:
         c.set("epss", "CVE-1", "a")
         assert c.get("epss", "CVE-1", TTL) == "a"
+
+
+def test_corrupt_file_raises_cache_error_and_open_cache_falls_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    path = default_cache_path()
+    path.parent.mkdir(parents=True)
+    path.write_text("this is not a database, it only sits where one should be")
+    with pytest.raises(CacheError, match=r"cannot use cache .*cache\.db"):
+        Cache()
+
+    cache, problem = open_cache()
+    with cache:
+        assert problem is not None and str(path) in problem
+        cache.set("epss", "CVE-1", "a")
+        assert cache.get("epss", "CVE-1", TTL) == "a"
+    assert path.read_text().startswith("this is not")  # the user's file is left alone
+
+
+def test_unusable_directory_raises_cache_error(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("")
+    with pytest.raises(CacheError, match="cannot open cache"):
+        Cache(path=tmp_path / "file" / "cache.db")
+
+
+def test_open_cache_uses_the_real_file_when_it_can(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    cache, problem = open_cache()
+    with cache:
+        assert problem is None
+        assert cache.path.exists()
+
+
+def test_damage_mid_run_is_a_miss_not_a_crash(cache: Cache) -> None:
+    cache.set("epss", "CVE-1", "a")
+    with sqlite3.connect(cache.path) as conn:
+        conn.execute("UPDATE cache SET fetched_at = 'yesterday-ish'")
+    assert cache.get("epss", "CVE-1", TTL) is None
+    with sqlite3.connect(cache.path) as conn:
+        conn.execute("DROP TABLE cache")
+    assert cache.get("epss", "CVE-1", TTL) is None
+    cache.set("epss", "CVE-1", "a")

@@ -7,11 +7,12 @@ from importlib.metadata import version as _pkg_version
 from typing import Annotated
 
 import typer
+from rich.markup import escape
 from rich.table import Table
 
 from vulnctl import commands
 from vulnctl.auth import auth_app
-from vulnctl.cache import Cache
+from vulnctl.cache import Cache, CacheError
 from vulnctl.cli_help import HelpfulGroup
 from vulnctl.commands import console
 
@@ -27,6 +28,15 @@ app.add_typer(auth_app, name="auth")
 
 app.command()(commands.enrich)
 app.command()(commands.explain)
+
+
+def _open_cache() -> Cache:
+    """The real cache file or a clean error — these commands are about that file."""
+    try:
+        return Cache()
+    except CacheError as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))} — delete the file to reset it")
+        raise typer.Exit(1) from exc
 
 
 def _version_callback(value: bool) -> None:
@@ -53,7 +63,7 @@ def main(
 @cache_app.command()
 def stats() -> None:
     """Show cache location, size, and entry counts per source."""
-    with Cache() as cache:
+    with _open_cache() as cache:
         s = cache.stats()
     table = Table(title=f"vulnctl cache — {s.path} ({s.size_bytes:,} bytes)")
     table.add_column("Source")
@@ -72,7 +82,7 @@ def purge(
     ] = None,
 ) -> None:
     """Delete cached entries, optionally scoped to one source."""
-    with Cache() as cache:
+    with _open_cache() as cache:
         removed = cache.purge(source)
     scope = f"source {source!r}" if source else "all sources"
     console.print(f"Purged {removed} entrie(s) for {scope}.")

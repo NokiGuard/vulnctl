@@ -409,3 +409,40 @@ def test_cache_purge_single_source() -> None:
     assert "Purged 1" in result.output
     with Cache() as cache:
         assert cache.stats().entries_by_source == {"kev": 1}
+
+
+# --- override typos and an unusable cache ---------------------------------------------
+
+
+def test_override_typo_is_an_error_not_a_no_op(tmp_path: Path) -> None:
+    context = tmp_path / "context.yaml"
+    context.write_text("overrides:\n  exploitaton: active\n")
+    for command in ("enrich", "explain"):
+        result = runner.invoke(
+            app, [command, "--offline", "--context", str(context), "CVE-2021-44228"]
+        )
+        assert result.exit_code == 1
+        assert "unknown decision point 'exploitaton'" in result.output
+
+
+def test_error_text_survives_rich_markup(tmp_path: Path) -> None:
+    context = tmp_path / "context.yaml"
+    context.write_text("exposur: internet\n")
+    result = runner.invoke(
+        app, ["enrich", "--offline", "--context", str(context), "CVE-2021-44228"]
+    )
+    assert "[type=extra_forbidden" in result.output
+
+
+def test_corrupt_cache_warns_and_the_run_continues(tmp_path: Path) -> None:
+    path = tmp_path / "vulnctl" / "cache.db"
+    path.parent.mkdir()
+    path.write_text("this is not a database, it only sits where one should be")
+    result = runner.invoke(app, ["enrich", "--offline", "-f", "json", "CVE-2021-44228"])
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["results"][0]["verdict"]["decision"] == "act"
+    assert "continuing without it" in " ".join(result.stderr.split())  # may wrap
+
+    stats = runner.invoke(app, ["cache", "stats"])  # this one *is* about the file
+    assert stats.exit_code == 1
+    assert "delete the file to reset it" in " ".join(stats.output.split())

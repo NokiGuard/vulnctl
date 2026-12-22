@@ -14,9 +14,10 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
-from vulnctl.auth import run_credentials
-from vulnctl.cache import Cache
+from vulnctl.auth import err, run_credentials
+from vulnctl.cache import Cache, open_cache
 from vulnctl.context import ContextError, load_context
 from vulnctl.ingest import IngestError
 from vulnctl.models import Decision
@@ -24,12 +25,26 @@ from vulnctl.output import gate_exit_code
 from vulnctl.output.explain import build_explain
 from vulnctl.output.render import OutputFormat, render_output
 from vulnctl.pipeline import apply_tree, resolve_inputs, run_enrichment
-from vulnctl.ssvc.engine import EvaluationError, counterfactuals
+from vulnctl.ssvc.engine import EvaluationError, check_overrides, counterfactuals
 from vulnctl.ssvc.tree import TreeError, load_bundled_tree, load_tree
 
 console = Console()
 
 _INPUT_ERRORS = (IngestError, ContextError, TreeError, EvaluationError)
+
+
+def _fail(exc: Exception) -> typer.Exit:
+    """Report an input error. Escaped: messages quote user files, and Rich would
+    otherwise swallow anything in them shaped like ``[markup]``."""
+    console.print(f"[red]error:[/red] {escape(str(exc))}")
+    return typer.Exit(1)
+
+
+def _open_cache() -> Cache:
+    cache, problem = open_cache()
+    if problem is not None:
+        err.print(f"[yellow]warning:[/yellow] {escape(problem)}; continuing without it")
+    return cache
 
 
 def enrich(
@@ -100,8 +115,9 @@ def enrich(
         findings = resolve_inputs(vuln_ids, sbom_path, grype_source)
         org_context = load_context(context_path)
         tree = load_tree(tree_path) if tree_path is not None else load_bundled_tree()
+        check_overrides(org_context, tree)
         credentials = run_credentials(offline=offline, stdin_is_data=grype_source == "-")
-        with Cache() as cache:
+        with _open_cache() as cache:
             results, metadata = asyncio.run(
                 run_enrichment(
                     findings=findings,
@@ -114,8 +130,7 @@ def enrich(
             )
         ranked = apply_tree(results, org_context, tree)
     except _INPUT_ERRORS as exc:
-        console.print(f"[red]error:[/red] {exc}")
-        raise typer.Exit(1) from exc
+        raise _fail(exc) from exc
     artifact_uri = str(sbom_path) if sbom_path is not None else grype_source
     render_output(
         ranked,
@@ -165,8 +180,9 @@ def explain(
         assert findings is not None  # one positional ID → always the ID path
         org_context = load_context(context_path)
         tree = load_tree(tree_path) if tree_path is not None else load_bundled_tree()
+        check_overrides(org_context, tree)
         credentials = run_credentials(offline=offline, stdin_is_data=False)
-        with Cache() as cache:
+        with _open_cache() as cache:
             results, metadata = asyncio.run(
                 run_enrichment(
                     findings=findings,
@@ -179,8 +195,7 @@ def explain(
             )
         ranked = apply_tree(results, org_context, tree)
     except _INPUT_ERRORS as exc:
-        console.print(f"[red]error:[/red] {exc}")
-        raise typer.Exit(1) from exc
+        raise _fail(exc) from exc
     (result,) = ranked
     flips = counterfactuals(result.enrichment, org_context, tree, result.verdict)
     console.print(build_explain(result, metadata, flips))

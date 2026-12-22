@@ -82,9 +82,8 @@ Semantics — read these carefully:
 
 - **Keys** are decision-point *names* from the active tree. For
   `cisa-deployer-v1` those are `exploitation`, `exposure`, `automatable`, and
-  `human_impact`. An override for a name the tree never reads has **no effect**
-  (it is silently ignored — the walker only consults overrides for points it
-  actually visits).
+  `human_impact`. A name the tree does not declare is a **hard error**, so a typo
+  can't silently leave your verdicts unchanged.
 - **Values** are the point's own declared values, in *tree* vocabulary — not
   the friendly `exposure` terms above. So to force System Exposure you write
   `exposure: open` (not `internet`); valid values per point:
@@ -92,8 +91,8 @@ Semantics — read these carefully:
   - `exposure`: `small`, `controlled`, `open`
   - `automatable`: `yes`, `no`
   - `human_impact`: `low`, `medium`, `high`, `very_high`
-- A value **outside** the point's declared set is a hard error at evaluation
-  time (a bad override must never silently mis-decide).
+- A value **outside** the point's declared set is a hard error too, raised
+  before any enrichment starts.
 - Bare YAML booleans are normalized: `yes`/`no`/`true`/`false` become the
   `yes`/`no` strings the trees use (handy for `automatable`).
 - A forced value appears in the decision path with `value_source = override`

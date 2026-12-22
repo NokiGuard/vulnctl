@@ -38,6 +38,28 @@ class EvaluationError(Exception):
     """Tree, context, and enrichment cannot be combined coherently."""
 
 
+def check_overrides(context: OrgContext, tree: DecisionTree) -> None:
+    """Reject overrides that ``tree`` cannot honor, before any finding is walked.
+
+    An override naming a point the tree does not declare would be silently
+    ignored, so a typo would leave the verdicts it was meant to change as they
+    were. Checked up front because a run with no findings, or none that visits
+    the point, would otherwise never surface the mistake.
+    """
+    for point, value in context.overrides.items():
+        spec = tree.decision_points.get(point)
+        if spec is None:
+            raise EvaluationError(
+                f"override for unknown decision point {point!r} "
+                f"(tree {tree.id} has: {', '.join(tree.decision_points)})"
+            )
+        if value not in spec.values:
+            raise EvaluationError(
+                f"override for {point!r}: {value!r} is not a declared value "
+                f"(declared: {', '.join(spec.values)})"
+            )
+
+
 def evaluate(enrichment: Enrichment, context: OrgContext, tree: DecisionTree) -> Verdict:
     """Walk ``tree`` for one enrichment, returning the verdict with its audit trail."""
     steps: list[DecisionPathStep] = []
