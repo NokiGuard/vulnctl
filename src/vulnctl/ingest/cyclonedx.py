@@ -4,8 +4,9 @@ Parsing is pure and hard-fails on malformed input with a message naming what
 is wrong and where (CLAUDE.md rule 3). Component→CVE resolution flows through
 the OSV adapter — the one place the ingest layer touches the network.
 
-Only top-level ``components`` are read; the SBOM subject
-(``metadata.component``) and nested sub-components are out of scope for v0.1.
+Components are read at every nesting level; the SBOM subject
+(``metadata.component``) is the thing being described, not a dependency, and
+is skipped.
 Components without a purl cannot be queried against OSV; they are skipped and
 surfaced as a warning in run metadata rather than silently dropped.
 """
@@ -54,18 +55,26 @@ def parse_sbom(path: Path) -> tuple[list[PackageRef], list[str]]:
 
     packages: dict[tuple[str, str | None], PackageRef] = {}
     skipped = 0
-    for index, component in enumerate(components):
+    # Depth-first in document order; an explicit stack, so nesting depth in an
+    # untrusted file can't exhaust Python's call stack.
+    stack = [(f"components[{i}]", c) for i, c in enumerate(components)][::-1]
+    while stack:
+        where, component = stack.pop()
         if not isinstance(component, dict):
-            raise IngestError(f"{path}: components[{index}] must be an object")
+            raise IngestError(f"{path}: {where} must be an object")
+        nested = component.get("components", [])
+        if not isinstance(nested, list):
+            raise IngestError(f"{path}: {where}.components must be a list")
+        stack += [(f"{where}.components[{i}]", c) for i, c in enumerate(nested)][::-1]
         purl = component.get("purl")
         if purl is not None and not isinstance(purl, str):
-            raise IngestError(f"{path}: components[{index}].purl must be a string")
+            raise IngestError(f"{path}: {where}.purl must be a string")
         if not purl:
             skipped += 1
             continue
         version = component.get("version")
         if version is not None and not isinstance(version, str):
-            raise IngestError(f"{path}: components[{index}].version must be a string")
+            raise IngestError(f"{path}: {where}.version must be a string")
         packages.setdefault((purl, version or None), PackageRef(purl=purl, version=version or None))
 
     warnings: list[str] = []
@@ -78,34 +87,44 @@ def parse_sbom(path: Path) -> tuple[list[PackageRef], list[str]]:
 
 async def resolve_findings(
     packages: list[PackageRef], adapter: OsvAdapter
-) -> tuple[list[Finding], list[str]]:
+) -> tuple[list[Finding], list[str], list[str]]:
     """Component→CVE resolution via OSV: the ingest layer's one network touch."""
     return findings_from_package_vulns(await adapter.query_packages(packages))
 
 
 def findings_from_package_vulns(
     package_vulns: list[PackageVulns],
-) -> tuple[list[Finding], list[str]]:
-    """Map discovery answers to Findings: one per (package, canonical ID).
+) -> tuple[list[Finding], list[str], list[str]]:
+    """Map discovery answers to Findings: one per (package, CVE).
+
+    Returns ``(findings, warnings, unchecked)``. ``unchecked`` lists the purls
+    whose vulnerabilities could not be (fully) determined — the packages a CI
+    gate must not mistake for clean. A package with no version is warned about
+    but not listed: there was never anything to look up.
 
     Multiple native records aliasing the same CVE for one package (e.g. a
     GHSA and a PYSEC record) merge into one Finding with combined aliases.
-    A package whose discovery failed becomes a warning, never a silent gap.
+    An advisory bundling several CVEs yields one Finding for each.
+    A package whose discovery failed becomes a warning, never a silent gap;
+    vulnerabilities listed before the failure are kept.
     """
     findings: list[Finding] = []
     warnings: list[str] = []
+    unchecked: list[str] = []
     for package_result in package_vulns:
         if package_result.unavailable is not None:
             reason = package_result.unavailable.reason.value
             warnings.append(
                 f"sbom: {package_result.package.purl}: OSV discovery unavailable ({reason})"
             )
-            continue
+            if not package_result.unqueryable:
+                unchecked.append(package_result.package.purl)
         merged: dict[str, dict[str, None]] = {}
         for vuln in package_result.vulns:
-            aliases = merged.setdefault(vuln.canonical_id, {})
-            for alias in vuln.aliases:
-                aliases.setdefault(alias)
+            for cve_id in (vuln.canonical_id, *vuln.bundled):
+                aliases = merged.setdefault(cve_id, {})
+                for alias in vuln.aliases:
+                    aliases.setdefault(alias)
         for canonical_id, aliases in merged.items():
             findings.append(
                 Finding(
@@ -115,7 +134,7 @@ def findings_from_package_vulns(
                     aliases=list(aliases),
                 )
             )
-    return findings, warnings
+    return findings, warnings, unchecked
 
 
 def _load_json(path: Path) -> Any:
@@ -131,5 +150,5 @@ def _load_json(path: Path) -> Any:
         raise IngestError(f"cannot read SBOM: {exc}") from exc
     try:
         return json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise IngestError(f"{path}: not valid JSON ({exc})") from exc

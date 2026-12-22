@@ -1,0 +1,43 @@
+{
+  "id": "DLA-3942-1",
+  "summary": "openssl - security update",
+  "modified": "2026-11-20T01:18:55.343238295Z",
+  "published": "2024-10-31T00:00:00Z",
+  "upstream": [
+    "CVE-2023-5678",
+    "CVE-2024-0727",
+    "CVE-2024-2511",
+    "CVE-2024-4741",
+    "CVE-2024-5535",
+    "CVE-2024-9143",
+    "DEBIAN-CVE-2023-5678",
+    "DEBIAN-CVE-2024-0727",
+    "DEBIAN-CVE-2024-2511",
+    "DEBIAN-CVE-2024-4741",
+    "DEBIAN-CVE-2024-5535",
+    "DEBIAN-CVE-2024-9143"
+  ],
+  "affected": [
+    {
+      "package": {
+        "name": "openssl",
+        "ecosystem": "Debian:11",
+        "purl": "pkg:deb/debian/openssl?arch=source&distro=bullseye"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "1.1.1n-0+deb11u6"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "schema_version": "1.9.2"
+}

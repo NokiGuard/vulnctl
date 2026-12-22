@@ -8,6 +8,7 @@ detail record has its own fixture.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -17,6 +18,8 @@ from conftest import LoadFixture, MakeClient
 from vulnctl.adapters.osv import (
     OsvAdapter,
     _canonical_id,
+    _merge_versions,
+    _package_query,
     _parse_versions,
     _split_purl,
 )
@@ -526,3 +529,258 @@ async def test_progress_advances_sum_to_requested_ids(
         adapter.progress = calls.append
         await adapter.resolve_ids(["GHSA-35jh-r3h4-6jhm", "GHSA-mh6f-8j2x-4483"])
     assert sum(calls) == 2
+
+
+# --- distro packages -------------------------------------------------------------
+
+_DISTRO_FIXTURES = {
+    "DEBIAN-CVE-2021-4034": "vuln-debian-cve.json",
+    "DLA-3942-1": "vuln-debian-advisory.json",  # one advisory, six CVEs
+}
+
+
+def _distro_handler(
+    load_fixture: LoadFixture, ids: list[str]
+) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/querybatch":
+            return httpx.Response(200, json={"results": [{"vulns": [{"id": i} for i in ids]}]})
+        name = _DISTRO_FIXTURES[request.url.path.rsplit("/", 1)[1]]
+        return httpx.Response(200, text=load_fixture("osv", name))
+
+    return handler
+
+
+async def test_distro_record_resolves_to_its_upstream_cve(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    # Distro records leave ``aliases`` empty. Read as "no CVE", PwnKit would
+    # never match KEV, EPSS, or NVD.
+    polkit = PackageRef(purl="pkg:deb/debian/policykit-1?distro=debian-12", version="0.105-31")
+    async with fixture_client(_distro_handler(load_fixture, ["DEBIAN-CVE-2021-4034"])) as client:
+        adapter = OsvAdapter(client, cache)
+        (answer,) = await adapter.query_packages([polkit])
+        fetched = await adapter.fetch(["CVE-2021-4034"])
+
+    (vuln,) = answer.vulns
+    assert vuln.canonical_id == "CVE-2021-4034"
+    assert vuln.aliases == ["DEBIAN-CVE-2021-4034"]
+    assert vuln.bundled == []
+    versions = fetched["CVE-2021-4034"].data
+    assert isinstance(versions, VersionData)
+    assert versions.fixed[0] == "pkg:deb/debian/policykit-1?distro=debian-12 0.105-31.1"
+
+
+async def test_advisory_bundling_several_cves_carries_them_all(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    openssl = PackageRef(purl="pkg:deb/debian/openssl?distro=debian-11", version="1.1.1n-0")
+    async with fixture_client(_distro_handler(load_fixture, ["DLA-3942-1"])) as client:
+        adapter = OsvAdapter(client, cache)
+        (answer,) = await adapter.query_packages([openssl])
+        fetched = await adapter.fetch(["CVE-2024-9143"])
+
+    (vuln,) = answer.vulns
+    assert vuln.canonical_id == "CVE-2023-5678"
+    assert vuln.bundled == [
+        "CVE-2024-0727",
+        "CVE-2024-2511",
+        "CVE-2024-4741",
+        "CVE-2024-5535",
+        "CVE-2024-9143",
+    ]
+    assert fetched["CVE-2024-9143"].meta.cache_hit is True  # cached under every CVE
+
+
+@pytest.mark.parametrize(
+    ("purl", "version", "package", "queried_version"),
+    [
+        # Binary package → source package, scoped to the release.
+        (
+            "pkg:deb/debian/libssl1.1?arch=amd64&upstream=openssl&distro=debian-11",
+            "1.1.1n-0",
+            {"purl": "pkg:deb/debian/openssl?distro=debian-11"},
+            "1.1.1n-0",
+        ),
+        # The source package can carry its own version.
+        (
+            "pkg:deb/ubuntu/libgcc-s1?upstream=gcc-12%4012.3.0-1&distro=ubuntu-22.04",
+            "12.3.0-1ubuntu1",
+            {"purl": "pkg:deb/ubuntu/gcc-12?distro=ubuntu-22.04"},
+            "12.3.0-1",
+        ),
+        # OSV answers "none" for a release it can't parse: ask about all of them.
+        (
+            "pkg:deb/debian/sudo?distro=debian-sid",
+            "1.9",
+            {"purl": "pkg:deb/debian/sudo"},
+            "1.9",
+        ),
+        (
+            "pkg:apk/alpine/libssl3?upstream=openssl&distro=alpine-3.17.0",
+            "3.0.7-r0",
+            {"name": "openssl", "ecosystem": "Alpine:v3.17"},
+            "3.0.7-r0",
+        ),
+        ("pkg:apk/wolfi/openssl", "3.0.7-r0", {"purl": "pkg:apk/wolfi/openssl"}, "3.0.7-r0"),
+        (
+            "pkg:rpm/rocky/openssl?epoch=1&distro=rocky-8.5",
+            "1.1.1k-5.el8_5",
+            {"name": "openssl", "ecosystem": "Rocky Linux:8"},
+            "1:1.1.1k-5.el8_5",
+        ),
+        ("pkg:rpm/rocky/openssl", "1:1", {"purl": "pkg:rpm/rocky-linux/openssl"}, "1:1"),
+        (
+            "pkg:rpm/almalinux/openssl?distro=almalinux-9.1",
+            "1:3",
+            {"name": "openssl", "ecosystem": "AlmaLinux:9"},
+            "1:3",
+        ),
+        ("pkg:rpm/almalinux/openssl", "1:3", {"purl": "pkg:rpm/almalinux/openssl"}, "1:3"),
+        (
+            "pkg:rpm/redhat/openssl?distro=rhel-8.5",
+            "1:1",
+            {"purl": "pkg:rpm/redhat/openssl"},
+            "1:1",
+        ),
+    ],
+)
+def test_os_packages_are_queried_the_way_osv_indexes_them(
+    purl: str, version: str, package: dict[str, str], queried_version: str
+) -> None:
+    ref = PackageRef(purl=purl, version=version)
+    query = _package_query(ref, *_split(ref))
+    assert not isinstance(query, Unavailable)
+    assert query[1] == {"package": package, "version": queried_version}
+
+
+def _split(ref: PackageRef) -> tuple[str, str]:
+    base, version = _split_purl(ref)
+    assert version is not None
+    return base, version
+
+
+async def test_uncovered_distro_is_unavailable_never_clean(
+    cache: Cache, fixture_client: MakeClient
+) -> None:
+    # OSV answers these with an empty list, indistinguishable from "no vulns".
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing here is worth asking OSV")
+
+    packages = [
+        PackageRef(purl="pkg:rpm/amzn/openssl?distro=amzn-2", version="1"),
+        PackageRef(purl="pkg:apk/alpine/openssl", version="3.0.7-r0"),  # release unknown
+    ]
+    async with fixture_client(handler) as client:
+        results = await OsvAdapter(client, cache).query_packages(packages)
+    for result in results:
+        assert isinstance(result.unavailable, Unavailable)
+        assert result.unqueryable is False
+
+
+# --- querybatch pagination and rejection -------------------------------------------
+
+
+async def test_every_result_page_is_followed(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    bodies: list[list[dict[str, object]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/v1/querybatch":
+            return httpx.Response(404)
+        queries = json.loads(request.content)["queries"]
+        bodies.append(queries)
+        if len(bodies) == 1:
+            first = {"vulns": [{"id": "GHSA-a"}], "next_page_token": "page2"}
+            return httpx.Response(200, json={"results": [first, {"vulns": [{"id": "GHSA-c"}]}]})
+        return httpx.Response(200, json={"results": [{"vulns": [{"id": "GHSA-b"}]}]})
+
+    async with fixture_client(handler) as client:
+        results = await OsvAdapter(client, cache).query_packages(PACKAGES[:2])
+
+    assert [[v.native_id for v in r.vulns] for r in results] == [["GHSA-a", "GHSA-b"], ["GHSA-c"]]
+    assert len(bodies[1]) == 1  # only the truncated query is asked again
+    assert bodies[1][0] == {**bodies[0][0], "page_token": "page2"}
+
+
+async def test_failure_on_a_later_page_keeps_what_was_listed_and_reports_the_gap(
+    cache: Cache, fixture_client: MakeClient
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/v1/querybatch":
+            return httpx.Response(404)
+        if "page_token" in json.loads(request.content)["queries"][0]:
+            return httpx.Response(503)
+        first = {"vulns": [{"id": "GHSA-a"}], "next_page_token": "page2"}
+        return httpx.Response(200, json={"results": [first]})
+
+    async with fixture_client(handler) as client:
+        (result,) = await OsvAdapter(client, cache).query_packages(PACKAGES[:1])
+
+    assert [v.native_id for v in result.vulns] == ["GHSA-a"]
+    assert isinstance(result.unavailable, Unavailable)
+    assert cache.stats().total_entries == 0  # a partial listing must not be cached
+
+
+async def test_endless_pagination_is_bounded(
+    cache: Cache, fixture_client: MakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("vulnctl.adapters.osv._MAX_PAGES", 3)
+    more = {"results": [{"vulns": [], "next_page_token": "again"}]}
+    async with fixture_client(lambda request: httpx.Response(200, json=more)) as client:
+        (result,) = await OsvAdapter(client, cache).query_packages(PACKAGES[:1])
+    assert (
+        result.unavailable is not None and result.unavailable.detail == "more than 3 result pages"
+    )
+
+
+async def test_one_malformed_purl_does_not_sink_its_batch(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    # OSV answers HTTP 400 for the entire batch when any query in it is invalid.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/v1/querybatch":
+            return httpx.Response(200, text=load_fixture("osv", "vuln-ghsa-with-cve.json"))
+        queries = json.loads(request.content)["queries"]
+        if any(q["package"]["purl"] == "not a purl" for q in queries):
+            return httpx.Response(400)
+        found = {"vulns": [{"id": "GHSA-35jh-r3h4-6jhm"}]}
+        return httpx.Response(200, json={"results": [found] * len(queries)})
+
+    packages = [PACKAGES[0], PackageRef(purl="not a purl", version="1"), PACKAGES[1]]
+    async with fixture_client(handler) as client:
+        good, bad, also_good = await OsvAdapter(client, cache).query_packages(packages)
+    assert good.unavailable is None and len(good.vulns) == 1
+    assert also_good.unavailable is None and len(also_good.vulns) == 1
+    assert bad.unavailable is not None and bad.unavailable.detail == "HTTP 400"
+
+
+async def test_transient_failures_are_retried(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ConnectError("reset")
+        if calls == 2:
+            return httpx.Response(503)
+        return httpx.Response(200, text=load_fixture("osv", "vuln-ghsa-with-cve.json"))
+
+    async with fixture_client(handler) as client:
+        results = await OsvAdapter(client, cache).fetch(["GHSA-35jh-r3h4-6jhm"])
+    assert isinstance(results["GHSA-35jh-r3h4-6jhm"].data, VersionData)
+
+
+def test_merge_versions_keeps_one_record_per_package() -> None:
+    ghsa = VersionData(affected=["pkg:pypi/jinja2 <2.11.3"], fixed=["pkg:pypi/jinja2 2.11.3"])
+    pysec = VersionData(
+        affected=["pkg:pypi/jinja2 >=0.1 <2.11.3"], fixed=["pkg:pypi/jinja2 2.11.3"]
+    )
+    debian = VersionData(fixed=["pkg:deb/debian/jinja2?distro=debian-11 2.11.3-1"])
+    merged = _merge_versions([ghsa, pysec, debian])
+    assert merged.affected == ghsa.affected  # not both spellings of the same range
+    assert merged.fixed == [*ghsa.fixed, *debian.fixed]

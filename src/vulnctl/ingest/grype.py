@@ -62,7 +62,7 @@ def parse_grype_json(text: str, *, origin: str) -> tuple[list[Finding], list[str
     """
     try:
         raw = json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise IngestError(f"{origin}: not valid JSON ({exc})") from exc
     if not isinstance(raw, dict):
         raise IngestError(f"{origin}: root must be a JSON object")

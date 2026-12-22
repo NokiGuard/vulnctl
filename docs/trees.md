@@ -68,7 +68,7 @@ today; the value's origin is recorded as its `value_source` in the path:
 | `rule` | Produces | Logic |
 |---|---|---|
 | `exploitation` | `active` / `poc` / `none` | KEV-listed → `active` (source `kev`); any public exploit artifact (EDB/Metasploit/nuclei) → `poc` (source `exploits`); both sources answered and negative → `none` (source `kev+exploits`); otherwise unresolved → tree default |
-| `automatable` | `yes` / `no` | A CVSS v3.x vector with `AV:N/AC:L/PR:N/UI:N` → `yes` (source `cvss`); any other v3.x vector → `no`; CVSS v2 or no CVSS → unresolved → tree default |
+| `automatable` | `yes` / `no` | A CVSS v3.x vector with `AV:N/AC:L/PR:N/UI:N`, or a v4.0 vector with those plus `AT:N` → `yes` (source `cvss`); any other v3.x/v4.0 vector → `no`; CVSS v2 or no CVSS → unresolved → tree default |
 
 When a resolver can't answer (its inputs are `Unavailable` — e.g. `--offline`
 with no CVSS to derive `automatable`), the tree's **default** for that point is

@@ -26,7 +26,8 @@
       "nvd: CVE-2021-44228 unavailable (offline)",
       "osv: CVE-2010-0017 unavailable (offline)",
       "osv: CVE-2021-44228 unavailable (offline)"
-    ]
+    ],
+    "unchecked": []
   },
   "results": [
     {

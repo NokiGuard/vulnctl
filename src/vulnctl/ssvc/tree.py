@@ -105,13 +105,15 @@ def _resolve_automatable(enrichment: Enrichment) -> Resolution | None:
     """Automatable: can an attacker reliably automate steps 1-4 of the kill chain?
 
     Heuristic (documented tradeoff, overridable via context ``overrides``):
-    a CVSS v3.x vector with AV:N (network), AC:L (low complexity), PR:N (no
-    privileges), and UI:N (no user interaction) → ``yes``; any v3.x vector
-    missing one of those → ``no``. CVSS v2 vectors and Unavailable CVSS →
-    None (tree default applies; the verdict is flagged degraded).
+    a CVSS v3.x or v4.0 vector with AV:N (network), AC:L (low complexity),
+    PR:N (no privileges), and UI:N (no user interaction) → ``yes``; any such
+    vector missing one of those → ``no``. v4.0 split "attack requirements"
+    out of complexity, so its vectors must also have AT:N. CVSS v2 vectors
+    and Unavailable CVSS → None (tree default applies; the verdict is
+    flagged degraded).
     """
     cvss = enrichment.cvss
-    if not isinstance(cvss, CvssData) or not cvss.vector.startswith("CVSS:3"):
+    if not isinstance(cvss, CvssData) or not cvss.vector.startswith(("CVSS:3", "CVSS:4")):
         return None
     metrics = dict(part.split(":", 1) for part in cvss.vector.split("/")[1:] if ":" in part)
     automatable = (
@@ -119,6 +121,7 @@ def _resolve_automatable(enrichment: Enrichment) -> Resolution | None:
         and metrics.get("AC") == "L"
         and metrics.get("PR") == "N"
         and metrics.get("UI") == "N"
+        and metrics.get("AT", "N") == "N"  # v4.0 only; absent from v3.x vectors
     )
     return ("yes" if automatable else "no", "cvss")
 

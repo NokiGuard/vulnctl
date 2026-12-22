@@ -41,6 +41,10 @@ OFFLINE_TTL = timedelta(days=36500)
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 
+#: HTTP statuses worth a second attempt: throttling and server-side trouble.
+TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
 def body_too_large(response: httpx.Response) -> bool:
     """True if the response body exceeds :data:`MAX_RESPONSE_BYTES`."""
     return len(response.content) > MAX_RESPONSE_BYTES
@@ -74,6 +78,10 @@ class SourceAdapter(ABC):
     take one fall back to their own env var when it is None, so library
     callers keep working without it.
 
+    ``notes`` collects run-level remarks about the answers (e.g. "used the
+    bundled snapshot because the feed was unreachable"); the pipeline copies
+    them into the run's degradations after ``fetch``.
+
     ``progress`` is display plumbing the pipeline may assign after
     construction: adapters call ``self.progress(n)`` as work for ``n``
     requested IDs completes, and total advances per ``fetch`` call must sum
@@ -84,6 +92,9 @@ class SourceAdapter(ABC):
     name: ClassVar[str]
     ttl: ClassVar[timedelta]
     supports_offline: ClassVar[bool]
+
+    _RETRY_ATTEMPTS: ClassVar[int] = 3
+    _backoff_base: float = 1.0  # seconds; doubled per attempt, zeroed in tests
 
     def __init__(
         self,
@@ -97,6 +108,7 @@ class SourceAdapter(ABC):
         self._cache = cache
         self._offline = offline
         self.progress: Callable[[int], None] = _no_progress
+        self.notes: list[str] = []
 
     @abstractmethod
     async def fetch(self, cve_ids: list[str]) -> dict[str, SourceResult]:
@@ -104,6 +116,26 @@ class SourceAdapter(ABC):
 
     def _cache_ttl(self) -> timedelta:
         return OFFLINE_TTL if self._offline else self.ttl
+
+    async def _send_with_retry(
+        self, send: Callable[[], Awaitable[httpx.Response]]
+    ) -> httpx.Response:
+        """Call ``send`` until it answers, retrying transient failures with backoff.
+
+        Retries transport errors and :data:`TRANSIENT_STATUSES`. The final
+        attempt's response is returned (or its transport error raised) as is,
+        so callers keep their own status handling.
+        """
+        for attempt in range(1, self._RETRY_ATTEMPTS):
+            try:
+                response = await send()
+            except httpx.TransportError:
+                pass
+            else:
+                if response.status_code not in TRANSIENT_STATUSES:
+                    return response
+            await asyncio.sleep(self._backoff_base * 2 ** (attempt - 1))
+        return await send()
 
 
 _REGISTRY: dict[str, type[SourceAdapter]] = {}

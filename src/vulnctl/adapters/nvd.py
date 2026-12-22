@@ -14,10 +14,15 @@ bad key with HTTP 404 plus a ``message: Invalid apiKey.`` header — reported
 as exactly that rather than a bare 404, and probed by :func:`check_api_key`
 before ``vulnctl auth nvd`` saves a key.
 
-CVSS selection: prefer v3.1, then v3.0, then v2; within a version prefer the
-NVD-provided ``Primary`` entry. A v2-only CVE therefore yields a ``CvssData``
-whose vector has no ``CVSS:3.1/`` prefix — recorded as available data, not
-degraded. Rejected and unknown/reserved CVEs are ``Unavailable(not_found)``.
+CVSS selection: prefer v3.1, then v3.0, then v4.0, then v2; within a version
+prefer the NVD-provided ``Primary`` entry. v3 leads so scores stay comparable
+across findings; v4 matters because many newer CVEs publish nothing else.
+A v2-only CVE yields a ``CvssData`` whose vector has no ``CVSS:`` prefix —
+recorded as available data, not degraded. Rejected and unknown/reserved CVEs
+are ``Unavailable(not_found)``.
+
+A record NVD has not scored yet is cached for :data:`UNSCORED_TTL` rather than
+the full 7 days, so a new CVE's score shows up soon after it is published.
 
 No bundled snapshot: offline mode answers from cache only (``supports_offline
 = False``); cache misses degrade to ``Unavailable(offline)``.
@@ -58,11 +63,14 @@ API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 API_KEY_ENV = "VULNCTL_NVD_API_KEY"
 
 _CWE_RE = re.compile(r"^CWE-\d+$")
-_METRIC_PREFERENCE = ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2")
+_METRIC_PREFERENCE = ("cvssMetricV31", "cvssMetricV30", "cvssMetricV40", "cvssMetricV2")
+
+#: How long to trust a cached "no CVSS published yet" answer.
+UNSCORED_TTL = timedelta(hours=24)
 
 
 def _select_cvss(metrics: Any) -> CvssData | Unavailable:
-    """Pick the best CVSS entry: v3.1 → v3.0 → v2, Primary before Secondary."""
+    """Pick the best CVSS entry: v3.1 → v3.0 → v4.0 → v2, Primary before Secondary."""
     if not isinstance(metrics, dict):
         metrics = {}
     for kind in _METRIC_PREFERENCE:
@@ -77,7 +85,7 @@ def _select_cvss(metrics: Any) -> CvssData | Unavailable:
             cvss_data = entry.get("cvssData")
             if not isinstance(cvss_data, dict):
                 continue
-            # v3.x carries severity inside cvssData; v2 carries it on the metric.
+            # v3.x and v4.0 carry severity inside cvssData; v2 carries it on the metric.
             severity = cvss_data.get("baseSeverity") or entry.get("baseSeverity")
             if severity is None:
                 continue
@@ -152,7 +160,6 @@ class NvdAdapter(SourceAdapter):
 
     _MAX_ATTEMPTS = 4
     _RETRY_STATUSES = frozenset({403, 429, 503})
-    _backoff_base = 1.0  # seconds; doubled per attempt, shrunk in tests
 
     def __init__(
         self,
@@ -215,6 +222,12 @@ class NvdAdapter(SourceAdapter):
             data = NvdData.model_validate_json(entry.payload)
         except ValidationError:
             return None  # cache row written by an incompatible version: refetch
+        if (
+            not self._offline
+            and isinstance(data.cvss, Unavailable)
+            and datetime.now(UTC) - entry.fetched_at > UNSCORED_TTL
+        ):
+            return None  # unscored when cached; NVD may have scored it since
         return SourceResult(data=data, meta=self._meta(entry.fetched_at, cache_hit=True))
 
     async def _fetch_one(self, cve_id: str) -> SourceResult:

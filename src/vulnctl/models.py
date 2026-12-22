@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from enum import StrEnum
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -63,6 +64,27 @@ class PackageRef(BaseModel):
 
     purl: str
     version: str | None = None
+
+
+def purl_parts(purl: str) -> tuple[str, dict[str, str]]:
+    """Split a purl into (everything before ``?``/``#``, percent-decoded qualifiers)."""
+    base, _, query = purl.split("#", 1)[0].partition("?")
+    pairs = (part.partition("=") for part in query.split("&") if "=" in part)
+    return base, {key.lower(): unquote(value) for key, _, value in pairs}
+
+
+def distro_source(package: PackageRef) -> tuple[str, str | None] | None:
+    """(source package name, source version) for a deb/apk binary package.
+
+    Distro advisories are filed against *source* packages (``openssl``), while
+    SBOMs list the installed binaries (``libssl1.1``). Syft records the link in
+    the purl's ``upstream`` qualifier, as ``name`` or ``name@version``.
+    """
+    if not package.purl.startswith(("pkg:deb/", "pkg:apk/")):
+        return None
+    upstream = purl_parts(package.purl)[1].get("upstream", "")
+    name, _, version = upstream.partition("@")
+    return (name, version or None) if name else None
 
 
 class Finding(BaseModel):
@@ -222,6 +244,9 @@ class RunMetadata(BaseModel):
     offline: bool
     cache_hit_rate: dict[str, float]
     degradations: list[str] = []
+    #: Inputs (package purls or vulnerability IDs) whose vulnerabilities could
+    #: not be determined: a finding may be missing entirely, not just degraded.
+    unchecked: list[str] = []
 
 
 class Decision(StrEnum):

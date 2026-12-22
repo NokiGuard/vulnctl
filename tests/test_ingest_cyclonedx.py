@@ -7,6 +7,7 @@ purl-less component, exercising the skip-and-warn path.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -145,8 +146,9 @@ def test_findings_carry_package_source_and_aliases() -> None:
             vulns=[_vuln("CVE-2021-23337", "GHSA-35jh-r3h4-6jhm", ["GHSA-35jh-r3h4-6jhm"])],
         )
     ]
-    findings, warnings = findings_from_package_vulns(package_vulns)
+    findings, warnings, unchecked = findings_from_package_vulns(package_vulns)
     assert warnings == []
+    assert unchecked == []
     (finding,) = findings
     assert finding.cve_id == "CVE-2021-23337"
     assert finding.source is IngestSource.CYCLONEDX
@@ -165,7 +167,7 @@ def test_native_records_aliasing_same_cve_merge_into_one_finding() -> None:
             ],
         )
     ]
-    findings, _ = findings_from_package_vulns(package_vulns)
+    findings, _, _ = findings_from_package_vulns(package_vulns)
     (finding,) = findings
     assert finding.cve_id == "CVE-2020-28493"
     assert finding.aliases == ["PYSEC-2021-66", "GHSA-g3rq-g295-4j3m"]
@@ -178,7 +180,7 @@ def test_ghsa_only_vuln_keeps_native_id() -> None:
             vulns=[_vuln("GHSA-mh6f-8j2x-4483", "GHSA-mh6f-8j2x-4483", [])],
         )
     ]
-    findings, _ = findings_from_package_vulns(package_vulns)
+    findings, _, _ = findings_from_package_vulns(package_vulns)
     assert findings[0].cve_id == "GHSA-mh6f-8j2x-4483"
 
 
@@ -188,7 +190,7 @@ def test_same_cve_on_two_packages_stays_two_findings() -> None:
         PackageVulns(package=_LODASH, vulns=[_vuln("CVE-2021-23337", "GHSA-x", ["GHSA-x"])]),
         PackageVulns(package=other, vulns=[_vuln("CVE-2021-23337", "GHSA-x", ["GHSA-x"])]),
     ]
-    findings, _ = findings_from_package_vulns(package_vulns)
+    findings, _, _ = findings_from_package_vulns(package_vulns)
     assert [f.package for f in findings] == [_LODASH, other]  # different remediations
 
 
@@ -199,6 +201,73 @@ def test_failed_discovery_becomes_warning_not_silent_gap() -> None:
             unavailable=Unavailable(reason=UnavailableReason.OFFLINE, detail="not in cache"),
         )
     ]
-    findings, warnings = findings_from_package_vulns(package_vulns)
+    findings, warnings, unchecked = findings_from_package_vulns(package_vulns)
     assert findings == []
     assert warnings == ["sbom: pkg:npm/lodash@4.17.20: OSV discovery unavailable (offline)"]
+    assert unchecked == ["pkg:npm/lodash@4.17.20"]  # a CI gate must not read this as clean
+
+
+def test_versionless_package_is_warned_about_but_not_unchecked() -> None:
+    package = PackageRef(purl="pkg:npm/local-workspace")
+    reason = Unavailable(reason=UnavailableReason.NOT_FOUND, detail="no version")
+    findings, warnings, unchecked = findings_from_package_vulns(
+        [PackageVulns(package=package, unavailable=reason, unqueryable=True)]
+    )
+    assert (findings, unchecked) == ([], [])
+    assert len(warnings) == 1
+
+
+def test_partial_listing_keeps_findings_and_reports_the_gap() -> None:
+    down = Unavailable(reason=UnavailableReason.SOURCE_DOWN)
+    vuln = _vuln("CVE-2021-23337", "GHSA-x", ["GHSA-x"])
+    findings, warnings, unchecked = findings_from_package_vulns(
+        [PackageVulns(package=_LODASH, vulns=[vuln], unavailable=down)]
+    )
+    assert [f.cve_id for f in findings] == ["CVE-2021-23337"]
+    assert len(warnings) == len(unchecked) == 1
+
+
+def test_bundled_cves_become_separate_findings() -> None:
+    advisory = _vuln("CVE-2024-0001", "DSA-1-1", ["DSA-1-1"]).model_copy(
+        update={"bundled": ["CVE-2024-0002"]}
+    )
+    single = _vuln("CVE-2024-0002", "DEBIAN-CVE-2024-0002", ["DEBIAN-CVE-2024-0002"])
+    findings, _, _ = findings_from_package_vulns(
+        [PackageVulns(package=_LODASH, vulns=[advisory, single])]
+    )
+    assert [(f.cve_id, f.aliases) for f in findings] == [
+        ("CVE-2024-0001", ["DSA-1-1"]),
+        ("CVE-2024-0002", ["DSA-1-1", "DEBIAN-CVE-2024-0002"]),
+    ]
+
+
+def test_nested_components_are_read_in_document_order(tmp_path: Path) -> None:
+    def component(name: str, *children: object) -> dict[str, object]:
+        return {"name": name, "version": "1", "purl": f"pkg:npm/{name}", "components": [*children]}
+
+    sbom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "components": [component("a", component("b", component("c"))), component("d")],
+    }
+    path = tmp_path / "nested.cdx.json"
+    path.write_text(json.dumps(sbom))
+    packages, _ = parse_sbom(path)
+    assert [p.purl for p in packages] == [f"pkg:npm/{n}" for n in "abcd"]
+
+
+@pytest.mark.parametrize(
+    ("nested", "message"),
+    [
+        ("nope", r"components\[0\].components must be a list"),
+        ([1], r"\[0\].components\[0\] must be"),
+    ],
+)
+def test_malformed_nested_components_name_their_position(
+    tmp_path: Path, nested: object, message: str
+) -> None:
+    sbom = {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"components": nested}]}
+    path = tmp_path / "bad.cdx.json"
+    path.write_text(json.dumps(sbom))
+    with pytest.raises(IngestError, match=message):
+        parse_sbom(path)

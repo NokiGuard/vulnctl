@@ -15,6 +15,8 @@ import pytest
 from keyring.backend import KeyringBackend
 from keyring.errors import PasswordDeleteError
 
+from vulnctl.adapters.base import SourceAdapter
+
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
@@ -53,6 +55,12 @@ def memory_keyring(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     yield backend
     keyring.set_keyring(previous)
+
+
+@pytest.fixture(autouse=True)
+def no_retry_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retries stay, their sleeps go."""
+    monkeypatch.setattr(SourceAdapter, "_backoff_base", 0.0)
 
 
 Handler = Callable[[httpx.Request], httpx.Response]

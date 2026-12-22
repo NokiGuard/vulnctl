@@ -5,11 +5,15 @@ serves every CVE in the run. The catalog is reduced to a validated
 ``{cve_id: entry}`` mapping before caching (key ``catalog``, TTL 6h).
 
 Absence from the catalog is a *real answer* — ``KevData(listed=False)`` —
-never ``Unavailable``. Only an unreachable feed (with nothing cached) degrades
-to ``Unavailable(source_down)``.
+never ``Unavailable``.
 
-Offline: ``vulnctl/data/kev_snapshot.json.gz`` — a verbatim gzipped capture of
-the real feed; its ``dateReleased`` field records the snapshot date.
+Fallback: when the feed is unreachable (after retries) or the run is offline,
+the newest local copy answers — the cached catalog at any age, or the bundled
+``vulnctl/data/kev_snapshot.json.gz`` (a verbatim gzipped capture of the feed,
+dated by its ``dateReleased`` field). An older catalog can miss recent
+additions but still flags everything it lists, so it beats no KEV data at all;
+online, the substitution is recorded in ``notes``. Only when no copy is usable
+does the field degrade to ``Unavailable``.
 """
 
 from __future__ import annotations
@@ -23,7 +27,13 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from vulnctl.adapters.base import SourceAdapter, SourceResult, body_too_large, register
+from vulnctl.adapters.base import (
+    OFFLINE_TTL,
+    SourceAdapter,
+    SourceResult,
+    body_too_large,
+    register,
+)
 from vulnctl.models import KevData, SourceMeta, Unavailable, UnavailableReason, is_cve_id
 
 FEED_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -129,33 +139,50 @@ class KevAdapter(SourceAdapter):
         return results
 
     async def _get_catalog(self) -> tuple[_KevCatalog | None, SourceMeta]:
-        cached = self._cache.get_entry(self.name, _CATALOG_KEY, self._cache_ttl())
-        if cached is not None:
-            try:
-                catalog = _KevCatalog.model_validate_json(cached.payload)
-            except ValidationError:
-                catalog = None  # cache written by an incompatible version: refetch
-            if catalog is not None:
-                return catalog, self._meta(cached.fetched_at, cache_hit=True)
-
         if self._offline:
-            snapshot = _load_snapshot()
-            fetched_at = (
-                snapshot.date_released
-                if snapshot is not None and snapshot.date_released is not None
-                else datetime.now(UTC)
-            )
-            return snapshot, self._meta(fetched_at, cache_hit=False)
+            return self._local_catalog()
+        cached = self._cached_catalog(self.ttl)
+        if cached is not None:
+            return cached
 
         try:
-            response = await self._client.get(FEED_URL, follow_redirects=True)
+            response = await self._send_with_retry(
+                lambda: self._client.get(FEED_URL, follow_redirects=True)
+            )
             response.raise_for_status()
             catalog = None if body_too_large(response) else _reduce_feed(response.json())
         except (httpx.HTTPError, ValueError):
             catalog = None
         if catalog is not None:
             self._cache.set(self.name, _CATALOG_KEY, catalog.model_dump_json())
-        return catalog, self._meta(datetime.now(UTC), cache_hit=False)
+            return catalog, self._meta(datetime.now(UTC), cache_hit=False)
+
+        catalog, meta = self._local_catalog()
+        if catalog is not None:
+            origin = "cached" if meta.cache_hit else "bundled"
+            self.notes.append(
+                f"kev: feed unreachable; used the {origin} catalog from {meta.fetched_at.date()}"
+            )
+        return catalog, meta
+
+    def _cached_catalog(self, ttl: timedelta) -> tuple[_KevCatalog, SourceMeta] | None:
+        cached = self._cache.get_entry(self.name, _CATALOG_KEY, ttl)
+        if cached is None:
+            return None
+        try:
+            catalog = _KevCatalog.model_validate_json(cached.payload)
+        except ValidationError:
+            return None  # cache written by an incompatible version
+        return catalog, self._meta(cached.fetched_at, cache_hit=True)
+
+    def _local_catalog(self) -> tuple[_KevCatalog | None, SourceMeta]:
+        """The newest catalog available without the network, at any age."""
+        cached = self._cached_catalog(OFFLINE_TTL)
+        snapshot = _load_snapshot()
+        released = snapshot.date_released if snapshot is not None else None
+        if cached is not None and (released is None or cached[1].fetched_at >= released):
+            return cached
+        return snapshot, self._meta(released or datetime.now(UTC), cache_hit=False)
 
     def _meta(self, fetched_at: datetime, *, cache_hit: bool) -> SourceMeta:
         return SourceMeta(source=self.name, fetched_at=fetched_at, cache_hit=cache_hit)
