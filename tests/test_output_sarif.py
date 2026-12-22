@@ -229,3 +229,18 @@ def test_properties_carry_exploit_presence() -> None:
     )
     doc = build_sarif([row], _META)
     assert doc["runs"][0]["results"][0]["properties"]["exploitPresent"] is True
+
+
+@pytest.mark.parametrize(
+    ("vuln_id", "uri"),
+    [
+        ("CVE-2021-44228", "https://nvd.nist.gov/vuln/detail/CVE-2021-44228"),
+        ("GHSA-mh6f-8j2x-4483", "https://github.com/advisories/GHSA-mh6f-8j2x-4483"),
+        ("RLSA-2022:1065", "https://osv.dev/vulnerability/RLSA-2022%3A1065"),
+        ("../x?y", "https://osv.dev/vulnerability/..%2Fx%3Fy"),  # IDs come from scanner files
+    ],
+)
+def test_help_uri_points_at_a_site_that_knows_the_id(vuln_id: str, uri: str) -> None:
+    doc = build_sarif([_ranked(vuln_id, decision=Decision.ACT)], _META)
+    _validate(doc)
+    assert doc["runs"][0]["tool"]["driver"]["rules"][0]["helpUri"] == uri

@@ -147,13 +147,16 @@ def _degraded_part(degradations: list[str]) -> str:
     return f"degraded: {', '.join(shown)}"
 
 
-def build_summary(results: list[RankedResult], *, shown: int | None = None) -> Text:
+def build_summary(
+    results: list[RankedResult], *, shown: int | None = None, unchecked: int = 0
+) -> Text:
     """One-line verdict rollup — the run's headline, printed last so it lands
     next to the prompt: counts per decision (zeros omitted) plus KEV exposure.
 
     Counts always cover the *unfiltered* results; ``shown`` (when it differs)
     marks how many rows the display filters let through — a hidden Act must
-    still appear in this line.
+    still appear in this line. ``unchecked`` inputs are called out because a
+    low count means nothing if packages were never looked up.
     """
     counts = Counter(result.verdict.decision for result in results)
     line = Text(f"{len(results)} finding(s)")
@@ -173,6 +176,9 @@ def build_summary(results: list[RankedResult], *, shown: int | None = None) -> T
     if kev_listed:
         line.append(" · ")
         line.append(f"{kev_listed} KEV-listed", style="red")
+    if unchecked:
+        line.append(" · ")
+        line.append(f"{unchecked} input(s) NOT checked", style="bold yellow")
     return line
 
 
