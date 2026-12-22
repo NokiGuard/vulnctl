@@ -64,7 +64,7 @@ Verdict            # produced by the SSVC engine
 
 ### 3.1 Ingest layer
 - One parser module per input type; all return `list[Finding]`
-- SBOM path additionally performs component→CVE resolution via the OSV batch endpoint (this is the one place ingest touches the network, via the OSV adapter)
+- SBOM path additionally performs component→CVE resolution via the OSV batch endpoint (this is the one place ingest touches the network, via the OSV adapter). OS packages are queried by source package and distro release; an advisory bundling several CVEs yields one finding each
 - Hard-fails with actionable errors on malformed input files
 
 ### 3.2 Source adapters
@@ -80,6 +80,7 @@ class SourceAdapter(ABC):
 - Each adapter: check cache → batch-fetch misses (bounded concurrency, per-source rate limits) → validate against strict Pydantic schema → write cache → return
 - Isolation rule: adapters import only `base`, `cache`, `models`. Adding a source touches exactly one new module + fixtures + registry line
 - `credential` constructor argument: the source's optional API key, resolved by the CLI layer (env var, then OS keychain — `credentials.py`) and passed per adapter name by the pipeline. Adapters never read the keychain themselves
+- `notes` attribute: run-level remarks an adapter makes about its answers (e.g. a substituted snapshot); the pipeline copies them into the run's degradations
 - `progress` attribute (display plumbing, assigned by the pipeline, no-op by default): adapters call `self.progress(n)` as work for `n` IDs completes; total advances per `fetch` must sum to `len(cve_ids)`. Never awaited, never load-bearing
 
 ### 3.3 Enrichment pipeline
@@ -139,7 +140,7 @@ Validated on load; unknown keys are errors (catch typos early).
 - All formatters consume the same `list[RankedResult]` (Finding + Enrichment + Verdict)
 - Sort: decision severity desc → EPSS desc → CVSS desc
 - SARIF mapping: ACT→error, ATTEND→warning, TRACK*→note, TRACK→none; decision path serialized into `message.markdown`
-- `--fail-on` evaluated after formatting; exit 2 if threshold met (CI-gate contract)
+- `--fail-on` evaluated after formatting by `gate.py` (pure): exit 2 if the threshold is met, exit 3 if it is not but failed inputs could have met it — decided by re-walking the tree with every value the missing data could have had
 
 ## 4. Cache design
 
@@ -153,7 +154,10 @@ Validated on load; unknown keys are errors (catch typos early).
 | Failure | Behavior |
 |---|---|
 | Malformed input file (SBOM/Grype/context) | Hard error, actionable message, exit 1 |
-| Intel source down / rate-limited | Degrade: field = `Unavailable`, noted in path + run metadata, exit 0 |
+| Intel source down / rate-limited | Degrade: field = `Unavailable`, noted in path + run metadata, exit 0 — unless `--fail-on` is set and the gap could change its answer (exit 3) |
+| Package lookup or ID resolution failed | Listed in `RunMetadata.unchecked`; same `--fail-on` rule |
+| KEV feed down | Newest local catalog (cache or bundled snapshot), noted in run metadata |
+| Cache file damaged / unwritable | Warn, run with an in-memory cache |
 | Unknown CVE ID | Included in output as `not_found`, doesn't abort the batch |
 | Tree/schema validation failure | Hard error (a broken tree must never silently mis-decide) |
 

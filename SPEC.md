@@ -33,7 +33,7 @@ A CLI-first vulnerability prioritization engine that turns raw findings into **a
 - **FR-25:** Display filters on `enrich` (`--min-decision`, `--only-kev`, `--limit`) honored by all output formats; the verdict rollup always counts the unfiltered set and `--fail-on` always evaluates every finding
 
 ### 4.2 Enrichment (v0.1)
-- **FR-5:** For each CVE, gather: EPSS score + percentile; CISA KEV membership (+ date added, ransomware flag); CVSS v3.1 vector and base score from NVD; CWE(s); affected/fixed versions from OSV/GHSA; exploit presence (Exploit-DB, Metasploit modules, nuclei templates)
+- **FR-5:** For each CVE, gather: EPSS score + percentile; CISA KEV membership (+ date added, ransomware flag); CVSS vector and base score from NVD (v3.x, else v4.0, else v2); CWE(s); affected/fixed versions from OSV/GHSA; exploit presence (Exploit-DB, Metasploit modules, nuclei templates)
 - **FR-6:** All source fetches cached in SQLite with per-source TTL (EPSS 24h, KEV 6h, NVD 7d, OSV 24h)
 - **FR-7:** `--offline` runs from cache + bundled snapshots only; missing data marked `unavailable`
 - **FR-8:** Graceful degradation — a source outage never fails the run; it is recorded in output metadata and the decision path
@@ -49,7 +49,7 @@ A CLI-first vulnerability prioritization engine that turns raw findings into **a
 - **FR-14:** `--format json` — full machine-readable results including decision paths
 - **FR-15:** `--format sarif` — SARIF 2.1.0 with verdict as level mapping and decision path in message; validates against schema
 - **FR-16:** `--format md` — stakeholder-facing Markdown report: summary counts by decision, KEV exposure highlights, top-10 table, per-finding detail appendix
-- **FR-17:** Exit codes for CI gating: `--fail-on act|attend` returns non-zero if any finding meets/exceeds the threshold
+- **FR-17:** Exit codes for CI gating: `--fail-on act|attend` exits 2 if any finding meets/exceeds the threshold, and 3 if none does but unavailable data could have changed that (`--allow-incomplete` tolerates it)
 
 ### 4.5 v0.2+ (roadmap, not MVP)
 - **FR-18:** Asset-context model — per-service criticality tiers and exposure flags in a registry file; findings matched to assets; SSVC inputs resolved per-asset (directly targets asset-criticality-aware prioritization)
