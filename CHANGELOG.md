@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
 Closes several ways a run could report "nothing urgent" when it had not
 actually been able to tell. **If you gate CI with `--fail-on`, read the first
 item: there is a new exit code.**
@@ -14,8 +16,7 @@ item: there is a new exit code.**
 ### Changed
 
 - **`--fail-on` no longer passes on missing data.** When no finding meets the
-  threshold but missing or stale data might have changed that, the
-  gate exits `3` instead of `0` and says why on stderr. Before, an OSV outage
+  threshold but missing or stale data might have changed that, the gate exits `3` instead of `0` and says why on stderr. Before, an OSV outage
   or an `--offline` run with a cold cache gave "0 findings" and a green check.
   Gaps that can't affect the result still pass. `--allow-incomplete` restores
   exit `0`. See `docs/exit-codes.md`.
@@ -35,14 +36,15 @@ item: there is a new exit code.**
   used to reject them.
 - CVSS v4.0 scores, used when NVD publishes no v3 score. Many newer CVEs have
   only v4 and used to show no CVSS at all.
-- `run.unchecked` in JSON output (additive; `schema_version` stays `"1"`),
-  `uncheckedInputs` in SARIF, and a `NOT checked` count in the table summary.
+- `run.unchecked`, `kev.stale`, and `package.source` in JSON output (additive;
+  `schema_version` stays `"1"`), `uncheckedInputs` and `kevStale` in SARIF, and
+  a `NOT checked` count in the table summary.
 
 ### Fixed
 
 - **OS packages in SBOMs.** Debian, Ubuntu, Alpine, Rocky, AlmaLinux, Red Hat,
-  SUSE, openSUSE, Wolfi, Chainguard, and other distro advisories now resolve to their CVEs, so KEV, EPSS, and
-  NVD apply; PwnKit in a Debian SBOM used to rank Track\* as an unknown ID.
+  SUSE, openSUSE, Wolfi, Chainguard, and other distro advisories now resolve to
+  their CVEs, so KEV, EPSS, and NVD apply; PwnKit in a Debian SBOM used to rank Track\* as an unknown ID.
   Lookups use the package name (source, binary, or both) and release each
   distro files advisories under, read from Syft or Trivy SBOMs. So Alpine
   packages are found at all, and Debian/Ubuntu ones no longer report other
@@ -245,7 +247,8 @@ that produced it.
   sign with keyless cosign (OIDC), and publish to PyPI via trusted publishing
   (no stored token).
 
-[Unreleased]: https://github.com/NokiGuard/vulnctl/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/NokiGuard/vulnctl/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/NokiGuard/vulnctl/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/NokiGuard/vulnctl/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/NokiGuard/vulnctl/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/NokiGuard/vulnctl/compare/v0.2.0...v0.2.1
