@@ -62,9 +62,12 @@ def test_parse_syft_14_sbom() -> None:
     assert warnings == ["sbom: skipped 1 component(s) without a purl"]
 
 
-def test_parse_syft_16_sbom() -> None:
-    # Modern Syft defaults to CycloneDX 1.6; it must parse like 1.4/1.5.
-    packages, warnings, _ = parse_sbom(FIXTURES_DIR / "sbom" / "npm-app-1.6.cdx.json")
+@pytest.mark.parametrize("spec_version", ["1.6", "1.7"])
+def test_parse_newer_syft_sboms(spec_version: str) -> None:
+    # Syft's default moved to 1.6, then 1.7; both must parse like 1.4/1.5.
+    path = FIXTURES_DIR / "sbom" / f"npm-app-{spec_version}.cdx.json"
+    assert json.loads(path.read_text())["specVersion"] == spec_version
+    packages, warnings, _ = parse_sbom(path)
     assert PackageRef(purl="pkg:npm/lodash@4.17.20", version="4.17.20") in packages
     assert warnings == ["sbom: skipped 1 component(s) without a purl"]
 
@@ -79,7 +82,7 @@ def test_parse_syft_16_sbom() -> None:
         ('["a", "list"]', "root must be a JSON object"),
         (_minimal(bomFormat="SPDX"), "not a CycloneDX SBOM"),
         (_minimal(specVersion="1.3"), "unsupported specVersion '1.3'"),  # too old
-        (_minimal(specVersion="2.0"), "unsupported specVersion '2.0'"),  # doesn't exist yet
+        (_minimal(specVersion="2.0"), "unsupported specVersion '2.0'"),  # not supported
         (_minimal(components="lots"), "'components' must be a list"),
         (_minimal(components=["not-an-object"]), r"components\[0\] must be an object"),
         (_minimal(components=[{"purl": 42}]), r"components\[0\].purl must be a string"),
@@ -344,3 +347,20 @@ def test_paired_surrogates_are_fine(tmp_path: Path) -> None:
     path = _sbom(tmp_path, {"purl": "pkg:npm/x", "version": "1", "description": "\U0001f600"})
     assert "\\ud83d" in path.read_text()
     assert len(parse_sbom(path)[0]) == 1
+
+
+def test_external_component_with_a_version_range_has_no_version(tmp_path: Path) -> None:
+    # CycloneDX 1.7: the range is what the product accepts, not what is installed.
+    external = {
+        "type": "library",
+        "name": "openssl",
+        "purl": "pkg:generic/openssl",
+        "isExternal": True,
+        "versionRange": "vers:generic/>=3.0.0|<4.0.0",
+    }
+    doc = {"bomFormat": "CycloneDX", "specVersion": "1.7", "components": [external]}
+    path = tmp_path / "external.cdx.json"
+    path.write_text(json.dumps(doc))
+    packages, _, unchecked = parse_sbom(path)
+    assert packages == [PackageRef(purl="pkg:generic/openssl")]
+    assert unchecked == []

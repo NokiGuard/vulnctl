@@ -59,7 +59,8 @@ Missing data that cannot matter does not fail the gate: a rate-limited
 advisory lookup, CVSS for a finding whose verdict stays below the threshold
 either way, or anything at all when your `context.yaml` puts the threshold out
 of reach. Neither does `not found`, which is a real answer from a source that
-responded. Components without a version, and SBOM entries that are not
+responded. Components without a version (including CycloneDX 1.7 external components that
+only give a version range), and SBOM entries that are not
 software packages (files, the operating system), are not counted either: there
 is nothing to look up.
 

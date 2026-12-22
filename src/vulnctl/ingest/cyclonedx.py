@@ -1,4 +1,4 @@
-"""CycloneDX 1.4/1.5/1.6 JSON SBOM ingestion (FRAMEWORK.md §3.1).
+"""CycloneDX 1.4-1.7 JSON SBOM ingestion (FRAMEWORK.md §3.1).
 
 Parsing is pure and hard-fails on malformed input with a message naming what
 is wrong and where (CLAUDE.md rule 3). Component→CVE resolution flows through
@@ -12,6 +12,10 @@ surfaced as a warning in run metadata rather than silently dropped. Those that
 are versioned software also count as unchecked, so a CI gate can't pass on an
 SBOM nobody could look up. Files and operating-system entries, which every
 Syft and Trivy SBOM contains, do not.
+
+A 1.7 "external" component may give a ``versionRange`` instead of a version.
+That says what is accepted, not what is installed, so it is handled like any
+component without a version: warned about, not looked up.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from vulnctl.ingest import IngestError, load_json
 from vulnctl.models import Finding, IngestSource, PackageRef, purl_parts
 
 MAX_SBOM_FILE_BYTES = 64 * 1024 * 1024
-SUPPORTED_SPEC_VERSIONS = ("1.4", "1.5", "1.6")
+SUPPORTED_SPEC_VERSIONS = ("1.4", "1.5", "1.6", "1.7")
 _SOFTWARE_TYPES = frozenset({"library", "framework", "application"})
 _TRIVY = "aquasecurity:trivy:"
 
