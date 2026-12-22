@@ -11,6 +11,12 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"] # keep in step with pyproject classifiers
+    env:
+      UV_PYTHON: ${{ matrix.python }} # overrides .python-version
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
