@@ -391,3 +391,16 @@ def test_norm_undoes_yaml_11_coercion() -> None:
 def test_structural_defects_fail_loudly(raw: dict[str, object], match: str) -> None:
     with pytest.raises(TreeError, match=match):
         DecisionTree.from_raw(raw)
+
+
+@pytest.mark.parametrize(
+    ("vector", "expected"),
+    [
+        ("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H", ("yes", "cvss")),
+        ("CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H", ("no", "cvss")),  # needs a precondition
+        ("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H", ("no", "cvss")),
+    ],
+)
+def test_automatable_reads_cvss_v4_vectors(vector: str, expected: tuple[str, str]) -> None:
+    cvss = CvssData(vector=vector, base_score=9.3, severity="CRITICAL")
+    assert _resolve_automatable(enrichment(cvss=cvss)) == expected

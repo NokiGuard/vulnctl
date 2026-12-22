@@ -41,7 +41,9 @@ from vulnctl.models import (
     IngestSource,
     KevData,
     NvdData,
+    PackageRef,
     VersionData,
+    is_cve_id,
 )
 from vulnctl.output.sarif import build_sarif
 from vulnctl.pipeline import apply_tree, enrich_findings
@@ -75,8 +77,10 @@ async def test_epss_live(client: httpx.AsyncClient, cache: Cache) -> None:
 
 
 async def test_kev_live(client: httpx.AsyncClient, cache: Cache) -> None:
-    data = (await KevAdapter(client, cache).fetch([CVE]))[CVE].data
+    adapter = KevAdapter(client, cache)
+    data = (await adapter.fetch([CVE]))[CVE].data
     assert isinstance(data, KevData) and data.listed, data
+    assert not adapter.notes, adapter.notes  # answered by the feed, not the bundled snapshot
 
 
 async def test_nvd_live(client: httpx.AsyncClient, cache: Cache) -> None:
@@ -87,6 +91,29 @@ async def test_nvd_live(client: httpx.AsyncClient, cache: Cache) -> None:
 async def test_osv_live(client: httpx.AsyncClient, cache: Cache) -> None:
     data = (await OsvAdapter(client, cache).fetch([CVE]))[CVE].data
     assert isinstance(data, VersionData), data  # a record exists (ranges may be empty)
+
+
+@pytest.mark.parametrize(
+    "package",
+    [
+        PackageRef(
+            purl="pkg:deb/debian/libssl1.1?upstream=openssl&distro=debian-11", version="1.1.1n-0"
+        ),
+        PackageRef(
+            purl="pkg:apk/alpine/libssl3?upstream=openssl&distro=alpine-3.17.0", version="3.0.7-r0"
+        ),
+        PackageRef(purl="pkg:rpm/rocky/openssl?distro=rocky-8.5", version="1:1.1.1k-5.el8_5"),
+    ],
+    ids=["debian", "alpine", "rocky"],
+)
+async def test_osv_distro_discovery_live(
+    client: httpx.AsyncClient, cache: Cache, package: PackageRef
+) -> None:
+    """OSV answers a distro query it doesn't recognize with "no vulns", so only a
+    known-vulnerable package can show that the spelling still matches."""
+    (answer,) = await OsvAdapter(client, cache).query_packages([package])
+    assert answer.unavailable is None
+    assert any(is_cve_id(vuln.canonical_id) for vuln in answer.vulns), answer.vulns
 
 
 async def test_ghsa_live(client: httpx.AsyncClient, cache: Cache) -> None:

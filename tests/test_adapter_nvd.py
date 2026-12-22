@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 
 from conftest import LoadFixture, MakeClient
-from vulnctl.adapters.nvd import API_KEY_ENV, KeyCheck, NvdAdapter, check_api_key
+from vulnctl.adapters.nvd import API_KEY_ENV, KeyCheck, NvdAdapter, _select_cvss, check_api_key
 from vulnctl.cache import Cache
 from vulnctl.models import CvssData, NvdData, Unavailable, UnavailableReason
 
@@ -20,9 +23,8 @@ def cache(tmp_path: Path) -> Cache:
 
 
 @pytest.fixture(autouse=True)
-def no_api_key_and_no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(API_KEY_ENV, raising=False)
-    monkeypatch.setattr(NvdAdapter, "_backoff_base", 0.0)
 
 
 def _fixture_router(load_fixture: LoadFixture) -> Callable[[httpx.Request], httpx.Response]:
@@ -393,3 +395,57 @@ async def test_check_api_key_network_error_is_unverified(fixture_client: MakeCli
 
     assert outcome is KeyCheck.UNVERIFIED
     assert "could not reach NVD" in detail
+
+
+async def test_v4_only_cve_yields_its_v4_score(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    body = load_fixture("nvd", "v4-only.json")
+    async with fixture_client(lambda request: httpx.Response(200, text=body)) as client:
+        results = await NvdAdapter(client, cache).fetch(["CVE-2026-19677"])
+
+    data = results["CVE-2026-19677"].data
+    assert isinstance(data, NvdData)
+    assert isinstance(data.cvss, CvssData)
+    assert data.cvss.vector.startswith("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/")
+    assert data.cvss.severity
+
+
+def test_v3_is_preferred_over_v4_and_v4_over_v2(load_fixture: LoadFixture) -> None:
+    v4 = json.loads(load_fixture("nvd", "v4-only.json"))["vulnerabilities"][0]["cve"]["metrics"]
+    log4shell = json.loads(load_fixture("nvd", "cve-2021-44228.json"))
+    older = log4shell["vulnerabilities"][0]["cve"]["metrics"]
+    with_v3 = _select_cvss({**older, **v4})
+    assert isinstance(with_v3, CvssData) and with_v3.vector.startswith("CVSS:3.1/")
+    with_v2 = _select_cvss({"cvssMetricV2": older["cvssMetricV2"], **v4})
+    assert isinstance(with_v2, CvssData) and with_v2.vector.startswith("CVSS:4.0/")
+
+
+@pytest.mark.parametrize(
+    ("age_hours", "offline", "requests"), [(23, False, 0), (25, False, 1), (25, True, 0)]
+)
+async def test_unscored_record_is_reasked_after_a_day_not_a_week(
+    cache: Cache,
+    load_fixture: LoadFixture,
+    fixture_client: MakeClient,
+    age_hours: int,
+    offline: bool,
+    requests: int,
+) -> None:
+    payload = json.loads(load_fixture("nvd", "v4-only.json"))
+    payload["vulnerabilities"][0]["cve"]["metrics"] = {}
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=payload)
+
+    async with fixture_client(handler) as client:
+        await NvdAdapter(client, cache).fetch(["CVE-2026-19677"])
+        cached_at = datetime.now(UTC) - timedelta(hours=age_hours)
+        with sqlite3.connect(cache.path) as conn:
+            conn.execute("UPDATE cache SET fetched_at = ?", (cached_at.isoformat(),))
+        calls = 0
+        await NvdAdapter(client, cache, offline=offline).fetch(["CVE-2026-19677"])
+    assert calls == requests

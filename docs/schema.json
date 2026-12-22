@@ -459,6 +459,14 @@
           },
           "title": "Degradations",
           "type": "array"
+        },
+        "unchecked": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Unchecked",
+          "type": "array"
         }
       },
       "required": [

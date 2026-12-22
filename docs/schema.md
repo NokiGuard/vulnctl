@@ -16,13 +16,17 @@ not bump it. Pin to the major version and tolerate unknown keys.
 ```jsonc
 {
   "schema_version": "1",
-  "run":     { /* RunMetadata: sources, offline, cache_hit_rate, degradations */ },
+  "run":     { /* RunMetadata: sources, offline, cache_hit_rate, degradations, unchecked */ },
   "results": [ /* one RankedResult per finding, most urgent first */ ]
 }
 ```
 
 Results are ordered by decision severity (ACT → ATTEND → TRACK\* → TRACK), then
 EPSS, then CVSS — the same order as the table and other formats.
+
+`run.unchecked` lists inputs (package purls or vulnerability IDs) whose
+vulnerabilities could not be determined. When it is not empty, `results` may be
+missing findings.
 
 ## `results[i]`
 

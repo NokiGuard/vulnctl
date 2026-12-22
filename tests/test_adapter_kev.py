@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import date
+import sqlite3
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 
 from conftest import LoadFixture, MakeClient
-from vulnctl.adapters.kev import KevAdapter
+from vulnctl.adapters.kev import KevAdapter, _KevCatalog
 from vulnctl.cache import Cache
 from vulnctl.models import KevData, Unavailable, UnavailableReason
 
@@ -53,12 +54,76 @@ async def test_unlisted_cve_is_a_real_answer_not_unavailable(
     assert heartbleed.date_added is None
 
 
-async def test_feed_unreachable_degrades_to_source_down(
+async def test_unreachable_feed_falls_back_to_the_bundled_snapshot(
     cache: Cache, fixture_client: MakeClient
 ) -> None:
+    # An outage must not be worse than --offline: Log4Shell stays KEV-listed.
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(503)
+
+    async with fixture_client(handler) as client:
+        adapter = KevAdapter(client, cache)
+        results = await adapter.fetch(["CVE-2021-44228"])
+
+    data = results["CVE-2021-44228"].data
+    assert isinstance(data, KevData) and data.listed
+    assert calls == 3  # retried before giving up
+    (note,) = adapter.notes  # the substitution is never silent
+    assert "feed unreachable; used the bundled catalog from " in note
+
+
+async def test_unreachable_feed_prefers_a_newer_expired_cache(
+    cache: Cache,
+    load_fixture: LoadFixture,
+    fixture_client: MakeClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Pin the snapshot's age: the bundled one is refreshed monthly.
+    old = _KevCatalog(date_released=datetime(2020, 1, 1, tzinfo=UTC), entries={})
+    monkeypatch.setattr("vulnctl.adapters.kev._load_snapshot", lambda: old)
+    body = load_fixture("kev", "catalog.json")
+    async with fixture_client(lambda request: httpx.Response(200, text=body)) as client:
+        await KevAdapter(client, cache).fetch(["CVE-2021-44228"])
+    expired = datetime.now(UTC) - timedelta(hours=7)
+    with sqlite3.connect(cache.path) as conn:
+        conn.execute("UPDATE cache SET fetched_at = ?", (expired.isoformat(),))
+
     async with fixture_client(lambda request: httpx.Response(503)) as client:
         adapter = KevAdapter(client, cache)
         results = await adapter.fetch(["CVE-2021-44228"])
+
+    assert results["CVE-2021-44228"].meta.cache_hit is True
+    assert results["CVE-2021-44228"].meta.fetched_at == expired
+    assert adapter.notes == [
+        f"kev: feed unreachable; used the cached catalog from {expired.date()}"
+    ]
+
+
+async def test_offline_prefers_a_snapshot_newer_than_the_cache(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    # Upgrading vulnctl ships a newer snapshot; an old cache must not mask it.
+    body = load_fixture("kev", "catalog.json")
+    async with fixture_client(lambda request: httpx.Response(200, text=body)) as client:
+        await KevAdapter(client, cache).fetch(["CVE-2021-44228"])
+        with sqlite3.connect(cache.path) as conn:
+            conn.execute("UPDATE cache SET fetched_at = '2020-01-01T00:00:00+00:00'")
+        adapter = KevAdapter(client, cache, offline=True)
+        results = await adapter.fetch(["CVE-2021-44228"])
+    assert results["CVE-2021-44228"].meta.cache_hit is False
+    assert adapter.notes == []  # expected when offline, not a substitution
+
+
+async def test_no_usable_catalog_degrades_to_source_down(
+    cache: Cache, fixture_client: MakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("vulnctl.adapters.kev._load_snapshot", lambda: None)
+    async with fixture_client(lambda request: httpx.Response(503)) as client:
+        results = await KevAdapter(client, cache).fetch(["CVE-2021-44228"])
 
     data = results["CVE-2021-44228"].data
     assert isinstance(data, Unavailable)
@@ -88,7 +153,7 @@ async def test_single_fetch_serves_all_cves_and_caches(
     assert second["CVE-2019-0708"].data.listed is True
 
 
-async def test_oversized_feed_degrades_to_source_down(
+async def test_oversized_feed_is_refused_and_falls_back(
     cache: Cache,
     load_fixture: LoadFixture,
     fixture_client: MakeClient,
@@ -100,11 +165,10 @@ async def test_oversized_feed_degrades_to_source_down(
     body = load_fixture("kev", "catalog.json")
     async with fixture_client(lambda request: httpx.Response(200, text=body)) as client:
         adapter = KevAdapter(client, cache)
-        results = await adapter.fetch(["CVE-2021-44228"])
+        await adapter.fetch(["CVE-2021-44228"])
 
-    data = results["CVE-2021-44228"].data
-    assert isinstance(data, Unavailable)
-    assert data.reason is UnavailableReason.SOURCE_DOWN
+    assert "used the bundled catalog" in adapter.notes[0]
+    assert cache.stats().total_entries == 0  # the refused body was never cached
 
 
 async def test_offline_uses_bundled_snapshot(cache: Cache, fixture_client: MakeClient) -> None:

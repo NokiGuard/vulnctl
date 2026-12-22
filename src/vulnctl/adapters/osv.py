@@ -16,19 +16,29 @@ Three roles:
 
 Alias resolution: the canonical ID for a discovered vulnerability is the
 record's own ID if it is a CVE, else the lexically first CVE among its
-aliases, else the native ID is kept (``Finding.cve_id`` semantics in
-models.py). Version data parsed on the discovery path is also cached under
-the canonical ID, so the pipeline's later ``fetch`` for the same finding is a
-cache hit rather than a second request.
+aliases, else the first CVE in its ``upstream`` list, else the native ID is
+kept (``Finding.cve_id`` semantics in models.py). Distro records
+(``DEBIAN-CVE-…``, ``DSA-…``, ``RHSA-…``) name their CVEs only in
+``upstream``, and one advisory may bundle several: the rest are carried in
+``ResolvedVuln.bundled`` so each becomes its own finding. Version data parsed
+on the discovery path is also cached under the canonical ID, so the pipeline's
+later ``fetch`` for the same finding is a cache hit rather than a second
+request.
 
 Version ranges: SEMVER/ECOSYSTEM ranges become human-readable strings
 ("pkg:npm/lodash >=1.0 <4.17.21") and their ``fixed`` events populate
 ``VersionData.fixed``. GIT commit ranges and enumerated version lists are
 skipped — commit hashes and hundred-entry version lists are not actionable
 output — so a record publishing only those yields an *empty* ``VersionData``:
-a real answer, distinct from ``Unavailable``. Only the first querybatch page
-per package is consulted (1,000 vulnerabilities); no real package approaches
-that.
+a real answer, distinct from ``Unavailable``. Distro ranges are labelled with
+their release (``pkg:deb/debian/sudo?distro=debian-11``) because the fixed
+version differs per release.
+
+OS packages (deb/apk/rpm) are queried by *source* package and distro release
+(see :func:`_package_query`): OSV files distro advisories that way, and
+answers an unqualified or unknown distro query with an empty result rather
+than an error. Distros OSV does not cover are reported as unavailable, never
+as "no vulnerabilities".
 
 No bundled snapshot: offline mode answers from cache only
 (``supports_offline = False``); misses degrade to ``Unavailable(offline)``.
@@ -40,6 +50,7 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote, unquote
 
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -58,11 +69,18 @@ from vulnctl.models import (
     Unavailable,
     UnavailableReason,
     VersionData,
+    distro_source,
+    is_cve_id,
+    purl_parts,
 )
 
 API_URL = "https://api.osv.dev/v1"
 _QUERY_BATCH_SIZE = 100  # queries per querybatch request (API cap: 1,000)
 _CONCURRENCY = 8  # parallel detail fetches
+_MAX_PAGES = 50  # querybatch pages followed per package (1,000 vulnerabilities each)
+#: Cache-key prefix for resolved records. Bump when resolution semantics change,
+#: so rows written by an older version are not read back ("vuln:" lacked ``upstream``).
+_VULN_KEY = "vuln2:"
 
 _RANGE_TYPES = frozenset({"SEMVER", "ECOSYSTEM"})
 
@@ -79,19 +97,30 @@ class ResolvedVuln(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
     canonical_id: str  # CVE ID when one exists, else the native ID
+    bundled: list[str] = []  # further CVEs the same advisory covers
     native_id: str  # the OSV record's own ID
     aliases: list[str] = []  # every other ID this vulnerability is known by
     versions: VersionData | Unavailable
 
 
 class PackageVulns(BaseModel):
-    """Discovery answer for one package: its vulns, or why discovery failed."""
+    """Discovery answer for one package: its vulns, and why any are missing.
+
+    ``unavailable`` with a non-empty ``vulns`` means the listing was cut short.
+    ``unqueryable`` marks a package that carries no version to ask about, as
+    opposed to a lookup that failed.
+    """
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
     package: PackageRef
     vulns: list[ResolvedVuln] = []
     unavailable: Unavailable | None = None
+    unqueryable: bool = False
+
+
+def _str_list(value: Any) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
 def _canonical_id(native_id: str, aliases: list[str]) -> str:
@@ -114,8 +143,68 @@ def _split_purl(package: PackageRef) -> tuple[str, str | None]:
     head, sep, tail = base.rpartition("@")
     if sep and tail and "/" not in tail and head not in ("", "pkg:"):
         base = head
-        version = version or tail
+        version = version or unquote(tail)
     return base, version
+
+
+def _package_query(
+    package: PackageRef, base: str, version: str
+) -> tuple[str, dict[str, Any]] | Unavailable:
+    """Build (cache key, querybatch query) for one package.
+
+    Language packages are queried by bare purl. OS packages need the source
+    package name and the distro release, in the spelling OSV indexes:
+
+    - Debian/Ubuntu: purl plus ``distro``; without a release, all releases
+    - Alpine: the ``Alpine:vX.Y`` ecosystem (its purls match nothing)
+    - Rocky/AlmaLinux: per-major ecosystem, else the distro-wide purl
+    - Red Hat, Wolfi, Chainguard: purl (no release to narrow by)
+    """
+
+    def by_purl(purl: str) -> tuple[str, dict[str, Any]]:
+        return f"pkg:{purl}@{version}", {"package": {"purl": purl}, "version": version}
+
+    def by_ecosystem(ecosystem: str) -> tuple[str, dict[str, Any]]:
+        target = {"name": name, "ecosystem": ecosystem}
+        return f"pkg:{ecosystem}/{name}@{version}", {"package": target, "version": version}
+
+    kind, _, rest = base.removeprefix("pkg:").partition("/")
+    if kind not in ("deb", "apk", "rpm"):
+        return by_purl(base)
+
+    namespace, _, raw_name = rest.partition("/")
+    namespace, name = namespace.lower(), unquote(raw_name)
+    qualifiers = purl_parts(package.purl)[1]
+    distro = qualifiers.get("distro", "").lower()
+    release = re.search(r"(\d+)(?:\.(\d+))?", distro)
+    if (source := distro_source(package)) is not None:
+        name, version = source[0], source[1] or version
+    if kind == "rpm" and ":" not in version and (epoch := qualifiers.get("epoch")):
+        version = f"{epoch}:{version}"
+    purl = f"pkg:{kind}/{namespace}/{quote(name, safe='')}"
+
+    if kind == "deb" and namespace in ("debian", "ubuntu"):
+        return by_purl(f"{purl}?distro={quote(distro, safe='')}" if release else purl)
+    if kind == "apk" and namespace == "alpine":
+        if release is None or release[2] is None:
+            return Unavailable(
+                reason=UnavailableReason.NOT_FOUND,
+                detail="Alpine packages need a distro=alpine-X.Y purl qualifier",
+            )
+        return by_ecosystem(f"Alpine:v{release[1]}.{release[2]}")
+    if kind == "apk" and namespace in ("wolfi", "chainguard"):
+        return by_purl(purl)
+    if kind == "rpm" and namespace in ("rocky", "rocky-linux"):
+        if release is not None:
+            return by_ecosystem(f"Rocky Linux:{release[1]}")
+        return by_purl(f"pkg:rpm/rocky-linux/{quote(name, safe='')}")
+    if kind == "rpm" and namespace == "almalinux":
+        return by_ecosystem(f"AlmaLinux:{release[1]}") if release is not None else by_purl(purl)
+    if kind == "rpm" and namespace == "redhat":
+        return by_purl(purl)
+    return Unavailable(
+        reason=UnavailableReason.NOT_FOUND, detail=f"OSV has no data for {kind}/{namespace}"
+    )
 
 
 def _format_range(label: str | None, introduced: str | None, bound: str | None) -> str:
@@ -151,6 +240,46 @@ def _range_strings(label: str | None, events: Any) -> tuple[list[str], list[str]
     return affected, fixed
 
 
+def _range_label(package: Any) -> str | None:
+    """Label for one affected package: its purl (or name), plus distro release if any."""
+    if not isinstance(package, dict):
+        return None
+    raw_label = package.get("purl") or package.get("name")
+    if raw_label is None:
+        return None
+    label = str(raw_label)
+    if not label.startswith(("pkg:deb/", "pkg:apk/", "pkg:rpm/")):
+        return label
+    base = purl_parts(label)[0]
+    ecosystem = str(package.get("ecosystem") or "").lower()
+    if ":" not in ecosystem:
+        return base
+    return f"{base}?distro={re.sub('[ :]+', '-', ecosystem)}"
+
+
+def _merge_versions(answers: list[VersionData]) -> VersionData:
+    """Combine records describing one CVE; the first to cover a package wins.
+
+    One CVE can come from several records (npm's GHSA and Debian's DSA, or a
+    GHSA and a PYSEC for the same package). Each package keeps a single
+    record's ranges, so overlapping records never produce contradictory ones.
+    """
+    affected: list[str] = []
+    fixed: list[str] = []
+    covered: set[str] = set()
+    for data in answers:
+        labels = {_entry_label(entry) for entry in (*data.affected, *data.fixed)}
+        new = labels - covered
+        affected.extend(entry for entry in data.affected if _entry_label(entry) in new)
+        fixed.extend(entry for entry in data.fixed if _entry_label(entry) in new)
+        covered |= new
+    return VersionData(affected=affected, fixed=fixed)
+
+
+def _entry_label(entry: str) -> str:
+    return entry.split(" ", 1)[0]
+
+
 def _parse_versions(record: dict[str, Any]) -> VersionData:
     """Extract affected/fixed version strings from an OSV record, defensively."""
     affected: list[str] = []
@@ -159,11 +288,7 @@ def _parse_versions(record: dict[str, Any]) -> VersionData:
     for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, dict):
             continue
-        package = entry.get("package")
-        raw_label = (
-            package.get("purl") or package.get("name") if isinstance(package, dict) else None
-        )
-        label = str(raw_label) if raw_label is not None else None
+        label = _range_label(entry.get("package"))
         ranges = entry.get("ranges")
         for rng in ranges if isinstance(ranges, list) else []:
             if not isinstance(rng, dict) or rng.get("type") not in _RANGE_TYPES:
@@ -172,6 +297,20 @@ def _parse_versions(record: dict[str, Any]) -> VersionData:
             affected.extend(more_affected)
             fixed.extend(more_fixed)
     return VersionData(affected=list(dict.fromkeys(affected)), fixed=list(dict.fromkeys(fixed)))
+
+
+def _parse_page(result: Any) -> tuple[list[str], str | None]:
+    """One querybatch result → (vulnerability IDs, next page token if truncated)."""
+    if not isinstance(result, dict):
+        return [], None
+    vulns = result.get("vulns")
+    ids = [
+        vuln["id"]
+        for vuln in (vulns if isinstance(vulns, list) else [])
+        if isinstance(vuln, dict) and isinstance(vuln.get("id"), str)
+    ]
+    token = result.get("next_page_token")
+    return ids, token if isinstance(token, str) and token else None
 
 
 @register
@@ -212,57 +351,53 @@ class OsvAdapter(SourceAdapter):
 
     async def query_packages(self, packages: list[PackageRef]) -> list[PackageVulns]:
         """Resolve each package to its vulnerabilities (the ``--sbom`` path)."""
-        ids_per_package: list[list[str] | Unavailable] = []
-        pending: list[tuple[int, str, str, str]] = []  # (index, cache key, purl, version)
-        for package in packages:
-            purl, version = _split_purl(package)
+        found: list[list[str]] = [[] for _ in packages]
+        failures: list[Unavailable | None] = [None] * len(packages)
+        unqueryable: set[int] = set()
+        pending: list[tuple[int, str, dict[str, Any]]] = []  # (index, cache key, query)
+        for index, package in enumerate(packages):
+            base, version = _split_purl(package)
             if version is None:
-                ids_per_package.append(
-                    Unavailable(
-                        reason=UnavailableReason.NOT_FOUND,
-                        detail="package has no version; cannot query OSV",
-                    )
+                unqueryable.add(index)
+                failures[index] = Unavailable(
+                    reason=UnavailableReason.NOT_FOUND,
+                    detail="package has no version; cannot query OSV",
                 )
                 continue
-            cache_key = f"pkg:{purl}@{version}"
-            cached = self._cached_ids(cache_key)
+            query = _package_query(package, base, version)
+            if isinstance(query, Unavailable):
+                failures[index] = query
+                continue
+            cached = self._cached_ids(query[0])
             if cached is not None:
-                ids_per_package.append(cached)
+                found[index] = cached
             elif self._offline:
-                ids_per_package.append(
-                    Unavailable(reason=UnavailableReason.OFFLINE, detail="package not in cache")
+                failures[index] = Unavailable(
+                    reason=UnavailableReason.OFFLINE, detail="package not in cache"
                 )
             else:
-                ids_per_package.append([])  # placeholder, filled from the batch below
-                pending.append((len(ids_per_package) - 1, cache_key, purl, version))
+                pending.append((index, *query))
 
         for start in range(0, len(pending), _QUERY_BATCH_SIZE):
             chunk = pending[start : start + _QUERY_BATCH_SIZE]
-            answers = await self._query_chunk(chunk)
-            for (index, cache_key, _, _), answer in zip(chunk, answers, strict=True):
-                ids_per_package[index] = answer
-                if not isinstance(answer, Unavailable):
-                    self._cache.set(self.name, cache_key, json.dumps(answer))
+            answers = await self._query_all_pages([query for _, _, query in chunk])
+            for (index, cache_key, _), (ids, failure) in zip(chunk, answers, strict=True):
+                found[index], failures[index] = ids, failure
+                if failure is None:
+                    self._cache.set(self.name, cache_key, json.dumps(ids))
 
-        unique_ids = list(
-            dict.fromkeys(
-                vuln_id
-                for ids in ids_per_package
-                if not isinstance(ids, Unavailable)
-                for vuln_id in ids
-            )
+        details = await self.resolve_ids(
+            list(dict.fromkeys(vuln_id for ids in found for vuln_id in ids))
         )
-        details = await self.resolve_ids(unique_ids)
-
-        results: list[PackageVulns] = []
-        for package, ids in zip(packages, ids_per_package, strict=True):
-            if isinstance(ids, Unavailable):
-                results.append(PackageVulns(package=package, unavailable=ids))
-            else:
-                results.append(
-                    PackageVulns(package=package, vulns=[details[vuln_id] for vuln_id in ids])
-                )
-        return results
+        return [
+            PackageVulns(
+                package=package,
+                vulns=[details[vuln_id] for vuln_id in found[index]],
+                unavailable=failures[index],
+                unqueryable=index in unqueryable,
+            )
+            for index, package in enumerate(packages)
+        ]
 
     async def resolve_ids(self, vuln_ids: list[str]) -> dict[str, ResolvedVuln]:
         """Alias-resolve OSV-scheme IDs (GHSA-…, PYSEC-…) to CVE-preferred IDs.
@@ -270,7 +405,7 @@ class OsvAdapter(SourceAdapter):
         Cache-through and offline-aware: a cache miss offline or a failed
         fetch keeps the native ID as canonical with degraded ``versions``
         rather than dropping the vulnerability. Resolved records cache-write
-        under both ``vuln:{id}`` and the canonical ID, so the pipeline's
+        under both their own ID and the canonical ID, so the pipeline's
         later :meth:`fetch` for the resolved CVE is a cache hit.
         """
         return await self._resolve_details(vuln_ids)
@@ -301,7 +436,9 @@ class OsvAdapter(SourceAdapter):
                 reason=UnavailableReason.NOT_FOUND, detail="not a valid OSV vulnerability ID"
             )
         try:
-            response = await self._client.get(f"{API_URL}/vulns/{vuln_id}")
+            response = await self._send_with_retry(
+                lambda: self._client.get(f"{API_URL}/vulns/{vuln_id}")
+            )
         except httpx.HTTPError as exc:
             return Unavailable(reason=UnavailableReason.SOURCE_DOWN, detail=str(exc))
         if response.status_code == 404:
@@ -342,19 +479,59 @@ class OsvAdapter(SourceAdapter):
             return ids
         return None  # cache row written by an incompatible version: refetch
 
-    async def _query_chunk(
-        self, chunk: list[tuple[int, str, str, str]]
-    ) -> list[list[str] | Unavailable]:
-        queries = [{"package": {"purl": purl}, "version": version} for _, _, purl, version in chunk]
+    async def _query_all_pages(
+        self, queries: list[dict[str, Any]]
+    ) -> list[tuple[list[str], Unavailable | None]]:
+        """Run ``queries``, following each one's pages to the end.
+
+        Returns ``(ids, failure)`` per query. A failure part-way through keeps
+        the IDs already listed, so the caller can report them *and* the gap.
+        """
+        found: list[dict[str, None]] = [{} for _ in queries]
+        failures: list[Unavailable | None] = [None] * len(queries)
+        pending = list(enumerate(queries))
+        for _ in range(_MAX_PAGES):
+            pages = await self._query_page([query for _, query in pending])
+            following: list[tuple[int, dict[str, Any]]] = []
+            for (index, query), page in zip(pending, pages, strict=True):
+                if isinstance(page, Unavailable):
+                    failures[index] = page
+                    continue
+                ids, token = page
+                found[index].update(dict.fromkeys(ids))
+                if token is not None:
+                    following.append((index, {**query, "page_token": token}))
+            pending = following
+            if not pending:
+                break
+        for index, _ in pending:
+            failures[index] = Unavailable(
+                reason=UnavailableReason.SOURCE_DOWN, detail=f"more than {_MAX_PAGES} result pages"
+            )
+        return [(list(ids), failure) for ids, failure in zip(found, failures, strict=True)]
+
+    async def _query_page(
+        self, queries: list[dict[str, Any]]
+    ) -> list[tuple[list[str], str | None] | Unavailable]:
+        """One querybatch request: ``(ids, next page token)`` or a failure per query."""
         try:
-            response = await self._client.post(f"{API_URL}/querybatch", json={"queries": queries})
+            response = await self._send_with_retry(
+                lambda: self._client.post(f"{API_URL}/querybatch", json={"queries": queries})
+            )
+            if response.status_code == 400 and len(queries) > 1:
+                # OSV rejects a whole batch over one bad query (e.g. a malformed
+                # purl). Split it so only the offender goes unanswered.
+                middle = len(queries) // 2
+                return [
+                    *await self._query_page(queries[:middle]),
+                    *await self._query_page(queries[middle:]),
+                ]
             response.raise_for_status()
             if body_too_large(response):
-                return [
-                    Unavailable(
-                        reason=UnavailableReason.SOURCE_DOWN, detail="response exceeds size limit"
-                    )
-                ] * len(chunk)
+                failure = Unavailable(
+                    reason=UnavailableReason.SOURCE_DOWN, detail="response exceeds size limit"
+                )
+                return [failure] * len(queries)
             payload = response.json()
         except httpx.HTTPStatusError as exc:
             reason = (
@@ -363,29 +540,19 @@ class OsvAdapter(SourceAdapter):
                 else UnavailableReason.SOURCE_DOWN
             )
             failure = Unavailable(reason=reason, detail=f"HTTP {exc.response.status_code}")
-            return [failure] * len(chunk)
+            return [failure] * len(queries)
         except (httpx.HTTPError, ValueError) as exc:
             failure = Unavailable(reason=UnavailableReason.SOURCE_DOWN, detail=str(exc))
-            return [failure] * len(chunk)
+            return [failure] * len(queries)
 
         results = payload.get("results") if isinstance(payload, dict) else None
-        if not isinstance(results, list) or len(results) != len(chunk):
+        if not isinstance(results, list) or len(results) != len(queries):
             failure = Unavailable(
                 reason=UnavailableReason.SOURCE_DOWN,
                 detail="unrecognized querybatch response shape",
             )
-            return [failure] * len(chunk)
-
-        answers: list[list[str] | Unavailable] = []
-        for result in results:
-            vulns = result.get("vulns") if isinstance(result, dict) else None
-            ids: list[str] = []
-            for vuln in vulns if isinstance(vulns, list) else []:
-                vuln_id = vuln.get("id") if isinstance(vuln, dict) else None
-                if isinstance(vuln_id, str):
-                    ids.append(vuln_id)
-            answers.append(ids)
-        return answers
+            return [failure] * len(queries)
+        return [_parse_page(result) for result in results]
 
     async def _resolve_details(self, vuln_ids: list[str]) -> dict[str, ResolvedVuln]:
         resolved: dict[str, ResolvedVuln] = {}
@@ -416,10 +583,34 @@ class OsvAdapter(SourceAdapter):
 
         fetched = await bounded_gather((_one(vuln_id) for vuln_id in misses), limit=_CONCURRENCY)
         resolved.update(zip(misses, fetched, strict=True))
+        self._cache_canonical_versions(vuln_ids, resolved, fetched)
         return resolved
 
+    def _cache_canonical_versions(
+        self, vuln_ids: list[str], resolved: dict[str, ResolvedVuln], fetched: list[ResolvedVuln]
+    ) -> None:
+        """Cache version data under each CVE that ``fetched`` records resolved to.
+
+        The pipeline's later :meth:`fetch` for those findings becomes a cache
+        hit instead of a second request. Records are merged in request order,
+        so the result does not depend on which response arrived first.
+        """
+        touched = {
+            cve_id
+            for vuln in fetched
+            if isinstance(vuln.versions, VersionData)
+            for cve_id in (vuln.canonical_id, *vuln.bundled)
+        }
+        answers: dict[str, list[VersionData]] = {}
+        for vuln in (resolved[vuln_id] for vuln_id in vuln_ids):
+            if isinstance(vuln.versions, VersionData):
+                for cve_id in touched.intersection((vuln.canonical_id, *vuln.bundled)):
+                    answers.setdefault(cve_id, []).append(vuln.versions)
+        for cve_id, versions in answers.items():
+            self._cache.set(self.name, cve_id, _merge_versions(versions).model_dump_json())
+
     def _cached_vuln(self, vuln_id: str) -> ResolvedVuln | None:
-        payload = self._cache.get(self.name, f"vuln:{vuln_id}", self._cache_ttl())
+        payload = self._cache.get(self.name, f"{_VULN_KEY}{vuln_id}", self._cache_ttl())
         if payload is None:
             return None
         try:
@@ -432,23 +623,22 @@ class OsvAdapter(SourceAdapter):
         if isinstance(record, Unavailable):
             # Keep the vuln, visibly degraded — discovery must not drop it.
             return ResolvedVuln(canonical_id=vuln_id, native_id=vuln_id, versions=record)
-        raw_aliases = record.get("aliases")
-        aliases = (
-            [a for a in raw_aliases if isinstance(a, str)] if isinstance(raw_aliases, list) else []
-        )
+        aliases = _str_list(record.get("aliases"))
         native_id = str(record.get("id") or vuln_id)
         canonical_id = _canonical_id(native_id, aliases)
-        versions = _parse_versions(record)
+        bundled: list[str] = []
+        if not is_cve_id(canonical_id):
+            upstream = {i.upper() for i in _str_list(record.get("upstream")) if is_cve_id(i)}
+            if upstream:
+                canonical_id, *bundled = sorted(upstream)
         resolved = ResolvedVuln(
             canonical_id=canonical_id,
+            bundled=bundled,
             native_id=native_id,
             aliases=[a for a in dict.fromkeys([native_id, *aliases]) if a != canonical_id],
-            versions=versions,
+            versions=_parse_versions(record),
         )
-        self._cache.set(self.name, f"vuln:{vuln_id}", resolved.model_dump_json())
-        # Cache-through under the canonical ID: the pipeline's later fetch()
-        # for this finding becomes a cache hit instead of a second request.
-        self._cache.set(self.name, canonical_id, versions.model_dump_json())
+        self._cache.set(self.name, f"{_VULN_KEY}{vuln_id}", resolved.model_dump_json())
         return resolved
 
     # --- shared helpers --------------------------------------------------------

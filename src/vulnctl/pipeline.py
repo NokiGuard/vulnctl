@@ -27,9 +27,11 @@ ranges and they disagree, OSV is used and the disagreement is recorded in
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import unquote
 
 import httpx
 
@@ -135,6 +137,7 @@ async def enrich_findings(
     client: httpx.AsyncClient | None = None,
     offline: bool = False,
     extra_degradations: Iterable[str] = (),
+    unchecked: Iterable[str] = (),
     progress: ProgressReporter | None = None,
     credentials: Mapping[str, str] | None = None,
 ) -> tuple[list[EnrichedFinding], RunMetadata]:
@@ -144,13 +147,13 @@ async def enrich_findings(
     :func:`_resolve_aliases`); the fan-out and run metadata key off the
     post-resolution IDs. ``extra_degradations`` lets callers (the SBOM path)
     surface ingest-time warnings in the run metadata alongside per-source
-    degradations.
+    degradations, and ``unchecked`` the inputs it could not look up at all.
     """
     own_client = client is None
     if client is None:
         client = default_client()
     try:
-        findings, resolution_notes = await _resolve_aliases(
+        findings, resolution_notes, unresolved = await _resolve_aliases(
             findings, cache=cache, client=client, offline=offline, progress=progress
         )
         cve_ids = list(dict.fromkeys(finding.cve_id for finding in findings))
@@ -187,7 +190,13 @@ async def enrich_findings(
         by_source,
         cve_ids,
         offline=offline,
-        extra_degradations=[*extra_degradations, *resolution_notes, *conflicts],
+        extra_degradations=[
+            *extra_degradations,
+            *resolution_notes,
+            *conflicts,
+            *(note for adapter in adapters for note in adapter.notes),
+        ],
+        unchecked=[*unchecked, *unresolved],
     )
     return results, metadata
 
@@ -199,11 +208,15 @@ async def _resolve_aliases(
     client: httpx.AsyncClient,
     offline: bool,
     progress: ProgressReporter | None = None,
-) -> tuple[list[Finding], list[str]]:
+) -> tuple[list[Finding], list[str], list[str]]:
     """Alias-resolve non-CVE finding IDs (GHSA-…) to CVEs via OSV.
 
+    Returns ``(findings, notes, unresolved)``; ``unresolved`` holds the IDs
+    whose lookup *failed*, as opposed to those OSV says have no CVE.
+
     Resolved findings are rebuilt with the canonical CVE as ``cve_id`` and
-    the native ID kept in ``aliases``; unresolved IDs (no CVE alias, source
+    the native ID kept in ``aliases`` (an advisory bundling several CVEs
+    becomes one finding per CVE); unresolved IDs (no CVE alias, source
     down, or offline cache miss) keep the native ID and surface one
     degradation note each — fail open, never crash. Findings are then
     re-deduped on ``(cve_id, package purl, package version)``: conservative,
@@ -212,7 +225,7 @@ async def _resolve_aliases(
     """
     pending = list(dict.fromkeys(f.cve_id for f in findings if not is_cve_id(f.cve_id)))
     if not pending:
-        return findings, []
+        return findings, [], []
 
     resolver = OsvAdapter(client, cache, offline=offline)
     if progress is not None:
@@ -220,6 +233,7 @@ async def _resolve_aliases(
     resolved = await resolver.resolve_ids(pending)
 
     notes: dict[str, None] = {}
+    unresolved: dict[str, None] = {}
     rebuilt: list[Finding] = []
     for finding in findings:
         answer = resolved.get(finding.cve_id) if not is_cve_id(finding.cve_id) else None
@@ -227,18 +241,16 @@ async def _resolve_aliases(
             rebuilt.append(finding)
             continue
         if answer.canonical_id != finding.cve_id:
-            aliases = [
-                alias
-                for alias in dict.fromkeys([finding.cve_id, *finding.aliases, *answer.aliases])
-                if alias != answer.canonical_id
-            ]
-            rebuilt.append(
-                finding.model_copy(update={"cve_id": answer.canonical_id, "aliases": aliases})
-            )
+            known_as = dict.fromkeys([finding.cve_id, *finding.aliases, *answer.aliases])
+            for cve_id in (answer.canonical_id, *answer.bundled):
+                aliases = [alias for alias in known_as if alias != cve_id]
+                rebuilt.append(finding.model_copy(update={"cve_id": cve_id, "aliases": aliases}))
             continue
         rebuilt.append(finding)
         if isinstance(answer.versions, Unavailable):
             reason = answer.versions.reason
+            if reason is not UnavailableReason.NOT_FOUND:
+                unresolved.setdefault(finding.cve_id)
             if reason is UnavailableReason.OFFLINE:
                 note = f"osv: {finding.cve_id} not alias-resolved (offline, not in cache)"
             else:
@@ -248,7 +260,7 @@ async def _resolve_aliases(
             notes.setdefault(
                 f"osv: {finding.cve_id} has no CVE alias; CVE-only sources cannot answer"
             )
-    return _dedup_findings(rebuilt), list(notes)
+    return _dedup_findings(rebuilt), list(notes), list(unresolved)
 
 
 def _dedup_findings(findings: list[Finding]) -> list[Finding]:
@@ -298,13 +310,14 @@ async def enrich_sbom(
         if progress is not None:
             # Total unknown until querybatch answers: indeterminate phase.
             adapter.progress = progress.add_phase("osv discovery", None)
-        findings, discovery_warnings = await resolve_findings(packages, adapter)
+        findings, discovery_warnings, unchecked = await resolve_findings(packages, adapter)
         return await enrich_findings(
             findings,
             cache=cache,
             client=client,
             offline=offline,
             extra_degradations=[*warnings, *discovery_warnings],
+            unchecked=unchecked,
             progress=progress,
             credentials=credentials,
         )
@@ -424,6 +437,22 @@ def _has_ranges(data: VersionData | Unavailable) -> bool:
     return isinstance(data, VersionData) and bool(data.affected or data.fixed)
 
 
+def _comparable(data: VersionData) -> tuple[set[str], set[str]]:
+    """Ranges with package-name spelling evened out, for comparing two sources.
+
+    OSV percent-encodes npm scopes (``%40babel``) and normalizes PyPI names
+    (PEP 503); GitHub does neither. Spelling is not a disagreement.
+    """
+
+    def normalize(entry: str) -> str:
+        label, sep, range_text = unquote(entry).partition(" ")
+        if label.startswith("pkg:pypi/"):
+            label = re.sub(r"[-_.]+", "-", label).lower()
+        return f"{label}{sep}{range_text}"
+
+    return {normalize(e) for e in data.affected}, {normalize(e) for e in data.fixed}
+
+
 def _merge_versions(
     cve_id: str, osv_data: VersionData | Unavailable, advisory: GhsaData | Unavailable
 ) -> tuple[VersionData | Unavailable, str | None]:
@@ -434,8 +463,7 @@ def _merge_versions(
         if (
             ghsa_versions is not None
             and _has_ranges(ghsa_versions)
-            and (set(ghsa_versions.affected), set(ghsa_versions.fixed))
-            != (set(osv_data.affected), set(osv_data.fixed))
+            and _comparable(ghsa_versions) != _comparable(osv_data)
         ):
             return osv_data, f"ghsa: {cve_id} version ranges differ from osv (osv used)"
         return osv_data, None
@@ -450,6 +478,7 @@ def _run_metadata(
     *,
     offline: bool,
     extra_degradations: Iterable[str] = (),
+    unchecked: Iterable[str] = (),
 ) -> RunMetadata:
     hit_rates: dict[str, float] = {}
     degradations: list[str] = list(extra_degradations)
@@ -466,4 +495,5 @@ def _run_metadata(
         offline=offline,
         cache_hit_rate=hit_rates,
         degradations=sorted(degradations),
+        unchecked=sorted(set(unchecked)),
     )

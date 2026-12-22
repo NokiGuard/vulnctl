@@ -560,3 +560,61 @@ async def test_credentials_reach_only_their_adapter(
     assert headers["services.nvd.nist.gov"] == {"nvd-key-not-real"}
     assert headers["api.github.com"] == {None}  # the NVD key never leaks to GitHub
     assert headers["api.first.org"] == {None}
+
+
+async def test_total_outage_ranks_no_lower_than_offline(
+    cache: Cache, fixture_client: MakeClient
+) -> None:
+    async with fixture_client(lambda request: httpx.Response(503)) as client:
+        results, metadata = await enrich_findings(
+            [_finding("CVE-2021-44228")], cache=cache, client=client
+        )
+    (ranked,) = apply_tree(results, OrgContext(), load_bundled_tree())
+    assert ranked.verdict.decision.value == "act"
+    assert any(d.startswith("kev: feed unreachable; used the") for d in metadata.degradations)
+
+
+async def test_failed_alias_resolution_is_unchecked_but_no_alias_is_not(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    ids = [_finding("GHSA-mh6f-8j2x-4483")]
+    async with fixture_client(lambda request: httpx.Response(503)) as client:
+        _, down = await enrich_findings(ids, cache=cache, client=client)
+    assert down.unchecked == ["GHSA-mh6f-8j2x-4483"]  # it may well have a CVE
+
+    async with fixture_client(_ghsa_router(load_fixture)) as client:
+        _, answered = await enrich_findings(ids, cache=cache, client=client)
+    assert answered.unchecked == []
+
+
+async def test_scanner_advisory_bundling_cves_fans_out(
+    cache: Cache, load_fixture: LoadFixture, fixture_client: MakeClient
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/vulns/DLA-3942-1":
+            return httpx.Response(200, text=load_fixture("osv", "vuln-debian-advisory.json"))
+        return httpx.Response(404)
+
+    async with fixture_client(handler) as client:
+        results, _ = await enrich_findings(
+            [_finding("DLA-3942-1")],
+            cache=cache,
+            client=client,
+            credentials={"nvd": "test-key"},  # six lookups would trip the unkeyed rate limit
+        )
+    assert len(results) == 6
+    assert all(r.finding.cve_id.startswith("CVE-") for r in results)
+    assert all("DLA-3942-1" in r.finding.aliases for r in results)
+
+
+def test_name_spelling_is_not_a_version_conflict() -> None:
+    osv = VersionData(
+        affected=["pkg:npm/%40babel/traverse <7.23.2", "pkg:pypi/jinja2 <2.11.3"],
+        fixed=["pkg:npm/%40babel/traverse 7.23.2"],
+    )
+    ghsa = VersionData(
+        affected=["pkg:npm/@babel/traverse <7.23.2", "pkg:pypi/Jinja2 <2.11.3"],
+        fixed=["pkg:npm/@babel/traverse 7.23.2"],
+    )
+    advisory = GhsaData(ghsa_id="GHSA-x", severity="high", summary="", versions=ghsa)
+    assert _merge_versions("CVE-1", osv, advisory) == (osv, None)
